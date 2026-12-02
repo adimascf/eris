@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
                              'alignments sharing at least half the shorter one share a locus')
     pipeline_args.add_argument('-t', '--max-workers', type=int, default=None, metavar='',
                         help='Maximum number of worker threads for alignment and CDS prediction')
-    pipeline_args.add_argument('-m', '--mode', choices=['variant', 'collapse'], default='variant',
+    pipeline_args.add_argument('-m', '--mode', choices=['variant', 'collapse'], default='collapse',
                         help='Resolution mode: "variant" for all possible structural path, "collapse" for a consensus')
     pipeline_args.add_argument('-c', '--min-coverage', type=fraction, default=0.30, metavar='',
                         help='Minimum target coverage (0.0 to 1.0) required to report a locus target')

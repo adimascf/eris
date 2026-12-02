@@ -10,22 +10,21 @@
 `eris` is a bioinformatics pipeline designed to resolve and annotate shattered genomic
 features (like mobile genetic elements or structural variants) directly from assembly graphs.
 By employing a dynamic "Anchor-and-Traverse" depth-first search through de Bruijn/string graphs (GFA),
-`eris` stitches together split alignments across multiple micro-contigs, seamlessly bridging sequence
+`eris` stitches together split alignments across multiple micro-contigs, bridging sequence
 bubbles and gaps.
 
-Crucially, it utilizes fractional read depth flow to distinguish between dominant wild-type structures and rare
-sub-clonal insertions, returning detailed evolutionary context including upstream flanks, downstream flanks, and
-trapped passenger genes.
+It uses the read depth of each contig in the assembly graph to estimate how many copies of each target a replicon carries, and to tell dominant wild-type structures from rare sub-clonal insertions with fractional depth.
 
 ---
 
 ## 🚀 Features
 
-* **Graph-Aware Traversal:** Overcomes aligner limitations by traversing assembly graph topology to bridge unaligned micro-contigs and resolve shattered targets.
-* **Sub-Clonal Resolution:** Integrates graph read-depth (`DP`, `dp` or `depth` tags) to calculate fractional copy number, easily distinguishing low-frequency variant bubbles from dominant paths. If any contig lacks a depth tag, eris warns and reports fractional depth, and the copy number of collapsed repeats, as `NA`.
-* **Contextual Annotation:** Sweeps across stitched paths to identify internal passenger genes (e.g., AMR genes trapped inside transposons) and flanking genomic context.
-* **High Performance:** Built for speed with a hybrid architecture utilizing `numpy`, `numba`, and `mappy` (Minimap2).
-* **Standardized Outputs:** Generates detailed tabular reports (TSV), locus-specific FASTAs, and standard annotations (`pyfgs` powered GFF3/FAA).
+* **Graph-Aware Traversal:** Walks the assembly graph to bridge micro-contigs the aligner can't place and to join targets split across contigs.
+* **Copy Number Estimation:** Uses graph read depth to estimate a target's copy number per replicon, from the highest depth in the target hub and the number of edges into and out of the hub. Eight copies of an IS on a plasmid present at two copies per cell is a copy number of 8, not 16. Where eris can tell the copies apart by depth tier, it also reports how they split across tiers.
+* **Sub-Clonal Resolution:** Uses graph read depth (`DP`, `dp` or `depth` tags) to calculate fractional depth, which separates low-frequency variant bubbles from dominant paths. If any contig lacks a depth tag, eris warns and reports fractional depth, and the copy number of collapsed repeats, as `NA`.
+* **Contextual Annotation:** Walks across stitched paths to identify internal passenger genes (e.g., AMR genes trapped inside transposons) and flanking genomic context.
+* **High Performance:** Uses `numpy`, `numba`, and `mappy` (Minimap2) for speed.
+* **Standardized Outputs:** Generates tabular reports (TSV), locus-specific FASTAs, and GFF3/FAA annotations from `pyfgs`.
 
 ## 📦 Installation
 
@@ -61,7 +60,7 @@ eris -i assembly.gfa -d targets.fasta -o results/sample_A
 * `-f`, `--feature-type`: The type of feature to annotate (default: `CDS`).
 * `--flank-genes`: Maximum number of flanking genes to report on each side of a target (default: `3`). It counts genes, not graph steps: genes on the target's own contig are counted first, and the rest of the budget goes to the assembly graph, where contigs that carry no gene do not use it up (so the `topo_hops` column can exceed it). In collapse mode the budget applies along each branch of the assembly graph, so every copy of a collapsed repeat gets its own flanks; in variant mode each copy is already its own locus, and the budget is shared across branches. `--hops` is a deprecated alias that still works but prints a warning.
 * `--max-flank-distance`: Maximum distance in base pairs from a target to a contextual gene (default: `5000`). It applies on the target's own contig and across the assembly graph alike, so a complete genome and a fragmented assembly follow the same rule: `--flank-genes` caps how many flanks are reported, this caps how far away they can be.
-* `--tolerance`: Target alignments up to this many base pairs apart are merged into one locus (default: `0`). At `0`, alignments share a locus only when they share at least half the shorter alignment, as near-identical targets aligning to one IS copy do. Two IS copies that sit end to end are two loci, each with its own strand and flanks, and each is the other's flank on the shared side.
+* `--tolerance`: Target alignments up to this many base pairs apart are merged into one locus (default: `0`). At `0`, alignments share a locus only when they share at least half the shorter alignment, as near-identical targets aligning to one target copy do. Two target copies that sit end to end are two loci, each with its own strand and flanks, and each is the other's flank on the shared side.
 * `-c`, `--min-coverage`: Minimum target coverage, a fraction from `0.0` to `1.0`, required to report a locus target (default: `0.3`).
 * `--min-identity`: Minimum target identity (matching bases over aligned bases, gaps counted), a fraction from `0.0` to `1.0`, required to report a locus target (default: `0.0`, no filtering). A stitched locus is kept or dropped on the identity pooled over its fragments.
 
