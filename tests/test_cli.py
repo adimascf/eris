@@ -99,7 +99,7 @@ def _run_quiet(tmp_path, monkeypatch, genome_name, genome_text):
     from eris.cli import main
     (tmp_path / genome_name).write_text(genome_text)
     monkeypatch.setattr("sys.argv", ["eris", "-i", str(tmp_path / genome_name), "-d", str(tmp_path / "targets.fasta"),
-                                     "-o", str(tmp_path / "out"), "-q"])
+                                     "-o", str(tmp_path / "out"), "-q", "-m", "variant"])
     main()
 
 
