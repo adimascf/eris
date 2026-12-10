@@ -178,8 +178,10 @@ class FlankSearch:
         branches = branches or HubBranches()
         claimed: set[tuple[str, int]] = set()  # genes the graph walks report; shared by both sides, never by loci
         upstream = self._side_flanks(self._upstream(first), branches.upstream, branches.blocked, claimed)
+        # A hop-0 gene crossing both target ends is a flank on both sides, so it is reported upstream if it fits (#109)
+        reported_upstream = frozenset((c.contig, c.gene_index) for c in upstream if c.hops == 0)
         downstream = self._side_flanks(self._downstream(last or first), branches.downstream, branches.blocked,
-                                       claimed)
+                                       claimed, reported_upstream)
         return Flanks(upstream, downstream)
 
     @staticmethod
@@ -195,14 +197,15 @@ class FlankSearch:
                      Interval(span.start, span.end, span.strand), span.beyond_downstream, _hop_0_ends(span))
 
     def _side_flanks(self, side: _Side, branches: tuple[Branch, ...], blocked: frozenset[str],
-                     claimed: set[tuple[str, int]]) -> list[FlankCandidate]:
+                     claimed: set[tuple[str, int]], reported_upstream: frozenset[tuple[str, int]] = frozenset()
+                     ) -> list[FlankCandidate]:
         """
-        One side's flanks. The graph walk places every contig by where it starts along the walk, relative to where the
+        One side's flanks, leaving out the hop-0 genes in `reported_upstream` (see `_own_contig`). The graph walk places every contig by where it starts along the walk, relative to where the
         target ends: past the side's boundary by `side.beyond`, or for a branch, past the hub's edge by its `carried`.
         Linked contigs share their link's overlap, so each overlap is counted once.
         """
         limit = self.max_distance
-        found = self._own_contig(side)
+        found = self._own_contig(side, reported_upstream)
         left = self.budget - len(found)
 
         length = self.graph.contig_lengths[side.contig]
@@ -244,11 +247,12 @@ class FlankSearch:
                     queue.append(_Step(entered, link.v_strand, left, step.hops + 1, entered_start))
         return found
 
-    def _own_contig(self, side: _Side) -> list[FlankCandidate]:
+    def _own_contig(self, side: _Side, reported_upstream: frozenset[tuple[str, int]] = frozenset()
+                    ) -> list[FlankCandidate]:
         """
         The flanks on the target's own contig, nearest first, up to the budget: genes crossing the target's end on this
-        side, then genes past it. A gene crossing both ends sticks out of both sides, so it is reported upstream only,
-        and skipped downstream without using up the budget (#109).
+        side, then genes past it. A gene crossing both ends sticks out of both sides, so it is reported once: downstream
+        only if the upstream search, out of budget, left it out of `reported_upstream` (#109).
         """
         genes = self.genes.get(side.contig)
         if not genes:
@@ -268,8 +272,8 @@ class FlankSearch:
                               hops=0, overlap_gene_fraction=self.overlap_gene_fraction)
             if relation.context == Context.INSIDE:
                 continue  # a piece of the target, a passenger, skipped without using up the budget (#102)
-            if relation.context == Context.OVERLAPPING and side.context == Context.DOWNSTREAM:
-                continue  # already reported upstream
+            if relation.context == Context.OVERLAPPING and (side.contig, index) in reported_upstream:
+                continue  # crossing both ends, already reported upstream, so it uses up no budget here
             taken += 1
             if self.max_distance is not None and relation.distance_bp > self.max_distance:
                 continue

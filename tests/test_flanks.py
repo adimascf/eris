@@ -81,6 +81,17 @@ def test_a_hop_0_gene_over_the_whole_target_is_a_flank_upstream_only(strand):
     assert _contexts(flanks.downstream) == [("ctgA", Context.DOWNSTREAM, 100 if strand == F else 200)]
 
 
+def test_a_hop_0_gene_over_the_whole_target_is_a_flank_downstream_when_the_upstream_budget_is_used_up():
+    # The gene from 350 to 450 also crosses the start at 0 bp and lies nearer along the walk, so it takes upstream's
+    # one slot; the gene from 300 to 700 is then reported downstream, not lost (#109)
+    search = _search({"ctgA": 5000}, [], {"ctgA": [(300, 700), (350, 450)]})
+
+    flanks = search.search(TargetSpan("ctgA", 400, 600, F))
+
+    assert [(c.gene_index, c.relation.context) for c in flanks.upstream + flanks.downstream] == [
+        (1, Context.OVERLAPPING_START), (0, Context.OVERLAPPING)]
+
+
 @pytest.mark.parametrize("strand, side, context", [(F, "upstream", Context.OVERLAPPING_START),
                                                    (F, "downstream", Context.OVERLAPPING_END),
                                                    (R, "downstream", Context.OVERLAPPING_END),
