@@ -115,6 +115,25 @@ def test_a_stitched_locus_runs_on_upstream_from_its_first_fragment_and_downstrea
         "ctgA", 0, 700)
 
 
+def test_a_stitched_locus_marks_the_inner_bound_of_its_first_and_last_fragments_as_junctions():
+    # The first fragment runs on into the last downstream, the last on from the first upstream (#109)
+    first, last = _records([(1000, 300, 600, "ctgB", 1000, 0, 300), (1000, 0, 300, "ctgA", 1000, 695, 995)])
+
+    ends = A_TO_B.stitched([first, last])
+
+    assert (ends.upstream.upstream_junction, ends.upstream.downstream_junction) == (False, True)
+    assert (ends.downstream.upstream_junction, ends.downstream.downstream_junction) == (True, False)
+
+
+def test_a_one_fragment_stitched_locus_has_no_junction():
+    [record] = _records([(500, 0, 300, "ctgA", 1000, 695, 995)])
+
+    ends = A_TO_B.stitched([record])
+
+    assert {ends.upstream.upstream_junction, ends.upstream.downstream_junction, ends.downstream.upstream_junction,
+            ends.downstream.downstream_junction} == {False}
+
+
 def test_a_synthetic_stitch_record_does_not_run_past_the_contig_end():
     [record] = _records([(500, 0, 300, "ctgA", 1000, 695, 995)])
 

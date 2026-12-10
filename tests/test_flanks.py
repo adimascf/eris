@@ -68,13 +68,54 @@ def test_hop_0_flanks_take_their_context_from_interval_relate(strand):
                                                                                  Context.DOWNSTREAM]
 
 
-def test_quirk_a_hop_0_gene_over_the_whole_target_is_an_upstream_flank_when_gene_ends_are_unsorted():
-    # Sorted by start, the gene ends run 900, 300, so the binary search for the target start takes both genes
-    search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 900), (200, 300)]}, budget=2)
+@pytest.mark.parametrize("strand", [F, R])
+def test_a_hop_0_gene_over_the_whole_target_is_a_flank_upstream_only(strand):
+    # It sticks out of both ends, so it is reported once (#109); it nests the gene from 200 to 300, which leaves the
+    # gene ends unsorted, yet both are found nearest first
+    search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 900), (200, 300), (700, 800)]}, budget=2)
 
-    flanks = search.search(TargetSpan("ctgA", 500, 600, F))
+    flanks = search.search(TargetSpan("ctgA", 500, 600, strand))
 
-    assert _contexts(flanks.upstream) == [("ctgA", Context.UPSTREAM, 200), ("ctgA", Context.OVERLAPPING, 0)]
+    past = (Context.UPSTREAM, 200) if strand == F else (Context.UPSTREAM, 100)
+    assert _contexts(flanks.upstream) == [("ctgA", Context.OVERLAPPING, 0), ("ctgA", *past)]
+    assert _contexts(flanks.downstream) == [("ctgA", Context.DOWNSTREAM, 100 if strand == F else 200)]
+
+
+def test_a_hop_0_gene_over_the_whole_target_is_a_flank_downstream_when_the_upstream_budget_is_used_up():
+    # The gene from 350 to 450 also crosses the start at 0 bp and lies nearer along the walk, so it takes upstream's
+    # one slot; the gene from 300 to 700 is then reported downstream, not lost (#109)
+    search = _search({"ctgA": 5000}, [], {"ctgA": [(300, 700), (350, 450)]})
+
+    flanks = search.search(TargetSpan("ctgA", 400, 600, F))
+
+    assert [(c.gene_index, c.relation.context) for c in flanks.upstream + flanks.downstream] == [
+        (1, Context.OVERLAPPING_START), (0, Context.OVERLAPPING)]
+
+
+@pytest.mark.parametrize("strand, side, context", [(F, "upstream", Context.OVERLAPPING_START),
+                                                   (F, "downstream", Context.OVERLAPPING_END),
+                                                   (R, "downstream", Context.OVERLAPPING_END),
+                                                   (R, "upstream", Context.OVERLAPPING_START)])
+def test_a_hop_0_gene_crossing_a_target_end_is_the_nearest_flank_on_the_side_it_sticks_out_of(strand, side, context):
+    # The gene from 450 to 550 crosses the start at 500, the gene from 950 to 1050 the end at 1000 (#109)
+    search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 200), (450, 550), (950, 1050), (1300, 1400)]})
+
+    flanks = search.search(TargetSpan("ctgA", 500, 1000, strand))
+
+    crossing = 1 if (strand == F) == (side == "upstream") else 2
+    assert [(c.gene_index, c.relation.context, c.relation.distance_bp) for c in getattr(flanks, side)] == [
+        (crossing, context, 0)]
+
+
+@pytest.mark.parametrize("beyond, inside", [(0, False), (40, True)])
+def test_a_hop_0_crossing_gene_counts_the_target_run_on_past_the_contig_end_as_inside_it(beyond, inside):
+    # The gene from 5 to 60 has 30 of its 55 bp in the span from 30, and 25 more in the 40 bp the target runs on past
+    # the contig start, as the passenger sweep counts them (#109): then it is a piece of the target, not a flank
+    search = _search({"ctgA": 5000}, [], {"ctgA": [(5, 60)]}, overlap_gene_fraction=0.9)
+
+    flanks = search.search(TargetSpan("ctgA", 30, 330, F, beyond_upstream=beyond))
+
+    assert _contexts(flanks.upstream) == ([] if inside else [("ctgA", Context.OVERLAPPING_START, 0)])
 
 
 @pytest.mark.parametrize("limit, reported", [(499, False), (500, True)])
@@ -88,14 +129,14 @@ def test_a_flank_on_the_targets_own_contig_is_reported_only_within_the_max_flank
     assert _found(getattr(flanks, side)) == ([("ctgA", 0, 500, 0)] if reported else [])
 
 
-def test_quirk_upstream_hop_0_misses_a_gene_when_overlapping_genes_leave_ends_unsorted():
-    # Sorted by start, the gene ends run 300, 1100, 400: the binary search on them for the target start lands
-    # between the first two, so gene 2, nearest, is never looked at
+def test_upstream_hop_0_finds_every_gene_nearest_first_when_overlapping_genes_leave_ends_unsorted():
+    # Sorted by start, the gene ends run 300, 1100, 400: gene 1 crosses the target start, then gene 2 and gene 0
+    # follow by their gap to it (#109)
     search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 300), (200, 1100), (350, 400)]}, budget=3)
 
     flanks = search.search(TargetSpan("ctgA", 1000, 1200, F))
 
-    assert _found(flanks.upstream) == [("ctgA", 0, 700, 0)]
+    assert _found(flanks.upstream) == [("ctgA", 1, 0, 0), ("ctgA", 2, 600, 0), ("ctgA", 0, 700, 0)]
 
 
 def test_quirk_a_hop_0_gap_is_measured_from_the_target_span_not_where_the_target_ends():
@@ -106,6 +147,22 @@ def test_quirk_a_hop_0_gap_is_measured_from_the_target_span_not_where_the_target
     flanks = search.search(TargetSpan("ctgA", 695, 995, F, beyond_downstream=200))
 
     assert _found(flanks.downstream) == [("ctgA", 0, 2, 0)]
+
+
+@pytest.mark.parametrize("strand, side, junction, context", [
+    # The first piece of a stitched target is searched upstream, and runs on into the next piece downstream
+    (F, "upstream", "downstream_junction", Context.OVERLAPPING_START),
+    # The last piece is searched downstream, and runs on from the previous piece upstream
+    (R, "downstream", "upstream_junction", Context.OVERLAPPING_END),
+])
+def test_a_hop_0_flank_is_not_judged_against_a_stitched_pieces_junction(strand, side, junction, context):
+    # The gene from 600 to 980 crosses the outer end and the junction at 950, which is no target end (#101), and its
+    # frameshift 3 bp from the junction truncates nothing (#109)
+    search = _search({"ctgA": 1000}, [], {"ctgA": [(600, 980)]}, frameshifts={("ctgA", 0): [947]})
+
+    flanks = search.search(TargetSpan("ctgA", 700, 950, strand, **{junction: True}))
+
+    assert [(c.relation.context, c.relation.effect) for c in getattr(flanks, side)] == [(context, Effect.DISRUPTED)]
 
 
 # Across the graph ----------------------------------------------------------------------------------------------------
@@ -399,10 +456,12 @@ def test_a_flank_across_the_origin_counts_the_self_link_overlap_once():
 
 
 def test_a_walk_across_the_origin_stops_before_the_target_it_started_from():
-    # The only gene carries the target, so going round the circle finds no gene on either side of it
+    # The only gene carries the target, so it is a hop-0 flank crossing both its ends, reported upstream only (#109),
+    # and going round the circle finds it on neither side again
     flanks = _circle(3000, [(1000, 2000)], budget=3).search(TargetSpan("chrom", 1200, 1500, F))
 
-    assert flanks.upstream == flanks.downstream == []
+    assert _found(flanks.upstream) == [("chrom", 0, 0, 0)]
+    assert flanks.downstream == []
 
 
 def test_quirk_a_hop_0_gene_is_never_claimed_so_flanks_both_sides_of_a_small_circle():
