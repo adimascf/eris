@@ -542,6 +542,10 @@ IS_CONTEXT = 1000  # bp of contig either side of an IS segment, so its placement
 # ISCfr4's alignment stops 119 bp short, so a piece of its own transposase is reported as a flank (FP_not_nearest).
 # In collapse mode an ISEc8 hub's middle branch (#62) reaches the IS682 gene on a loop carrying it inside one copy,
 # which the truth counts as ISEc22's flank, not ISEc8's (FP_group).
+# On the fragmented assembly the truth's nearest gene downstream of ISEc52_2, 1236636_1_156, is a partial call of the
+# gene the IS end disrupts, cut short by its contig's end where 1236636 overlaps the IS's last piece, 1245052. It
+# crosses only the junction between those two stitched pieces, so it is a passenger (#101); eris reports the same gene
+# as its call on 1245052, 1245052_108_566, which crosses the IS's outer end (FN_unreported, FP_not_nearest).
 KNOWN_ASSIGNMENT_ERRORS = {
     ("complete", "collapse"): {
         (("IS609", "downstream", "HG941718.1_2104066_2104614"), "FN_side"),
@@ -568,6 +572,7 @@ KNOWN_ASSIGNMENT_ERRORS = {
         (("ISSen1", "upstream", "1245024_1317_1475"), "FN_undetected"),
         (("ISSen10", "downstream", "1245106_3322_3399"), "FN_undetected"),
         (("ISSen10", "upstream", "1245106_1201_2709"), "FN_undetected"),
+        (("ISEc52", "downstream", "1236636_1_156"), "FN_unreported"),
         (("IS3411", "downstream", "1245106_3322_3399"), "FP_group"),
         (("IS3411", "upstream", "1245106_1201_2709"), "FP_group"),
         (("ISEc8", "upstream", "1244674_144_1244"), "FP_group"),
@@ -575,6 +580,7 @@ KNOWN_ASSIGNMENT_ERRORS = {
         (("IS600", "upstream", "1243600_194_367"), "FP_not_nearest"),
         (("ISCfr4", "downstream", "1245002_71591_72175"), "FP_not_nearest"),
         (("ISEc8", "upstream", "1242486_1_270"), "FP_not_nearest"),
+        (("ISEc52", "downstream", "1245052_108_566"), "FP_not_nearest"),
         (("ISEc49", "downstream", "1244656_1061_1693"), "FP_overcall"),
         (("ISEc49", "downstream", "1244656_2515_3102"), "FP_overcall"),
         (("ISEc49", "upstream", "1244656_1816_2199"), "FP_overcall"),
@@ -600,14 +606,15 @@ KNOWN_ASSIGNMENT_ERRORS = {
         (("IS609", "upstream", "1244764_135242_135442"), "FN_unreported"),
         (("ISEc12", "upstream", "1244912_33_491"), "FN_unreported"),
         (("ISEc23", "upstream", "1245118_80_268"), "FN_unreported"),
+        (("ISEc52", "downstream", "1236636_1_156"), "FN_unreported"),
         (("IS3411", "downstream", "1245106_3322_3399"), "FP_group"),
         (("IS3411", "upstream", "1245106_1201_2709"), "FP_group"),
-        (("IS600", "downstream", "1228204_3_239"), "FP_group"),
         (("ISEc8", "downstream", "1243212_2_112"), "FP_group"),
         (("IS30", "downstream", "1242602_3_80"), "FP_not_nearest"),
         (("IS600", "upstream", "1243600_194_367"), "FP_not_nearest"),
         (("ISCfr4", "downstream", "1245002_71591_72175"), "FP_not_nearest"),
         (("ISEc8", "upstream", "1242486_1_270"), "FP_not_nearest"),
+        (("ISEc52", "downstream", "1245052_108_566"), "FP_not_nearest"),
         (("ISEc49", "downstream", "1244656_1061_1693"), "FP_overcall"),
         (("ISEc49", "downstream", "1244656_2515_3102"), "FP_overcall"),
         (("ISEc49", "upstream", "1244656_1816_2199"), "FP_overcall"),
@@ -641,9 +648,7 @@ KNOWN_ASSIGNMENT_ERRORS = {
         (("IS609", "upstream", "2419940_30823_31236"), "FP_side"),
         (("IS1A", "upstream", "2060500_3_74"), "FP_unplaced"),
         (("IS30", "upstream", "2418794_1259_1360"), "FP_unplaced"),
-        (("ISEc12", "downstream", "161047_2_70"), "FP_unplaced"),
         (("ISEc22", "downstream", "2416987_1003_1071"), "FP_unplaced"),
-        (("ISEc52", "downstream", "2367790_1_129"), "FP_unplaced"),
     },
     ("real", "variant"): {
         (("IS1397", "upstream", "2420246_11_181"), "FN_budget"),
@@ -671,8 +676,6 @@ KNOWN_ASSIGNMENT_ERRORS = {
         (("IS3411", "downstream", "2419496_1_495"), "FP_group"),
         (("IS3411", "downstream", "2420468_1_114"), "FP_group"),
         (("IS3411", "upstream", "2402724_449_1957"), "FP_group"),
-        (("IS600", "downstream", "2396236_3_239"), "FP_group"),
-        (("IS3411", "downstream", "2395472_3_509"), "FP_not_nearest"),
         (("IS3411", "upstream", "2264833_1_132"), "FP_not_nearest"),
         (("IS600", "upstream", "2419478_18524_18697"), "FP_not_nearest"),
         (("ISCfr4", "downstream", "2418565_61184_61768"), "FP_not_nearest"),
@@ -692,9 +695,7 @@ KNOWN_ASSIGNMENT_ERRORS = {
         (("IS26", "upstream", "74865_2_70"), "FP_unplaced"),
         (("IS26", "upstream", "74869_2_70"), "FP_unplaced"),
         (("IS30", "upstream", "2418794_1259_1360"), "FP_unplaced"),
-        (("ISEc12", "downstream", "161047_2_70"), "FP_unplaced"),
         (("ISEc22", "downstream", "2416987_1003_1071"), "FP_unplaced"),
-        (("ISEc52", "downstream", "2367790_1_129"), "FP_unplaced"),
     },
 }
 # A complete genome has no graph, so variant mode reports the same loci as collapse mode

@@ -336,13 +336,21 @@ class LocusBuilder:
         locus.downstream_flanks.extend(self._flank(c, ends.downstream) for c in flanks.downstream)
 
     def _passenger(self, contig: str, idx: int, intervals: 'IntervalBatch', target_strand: Strand,
-                   target_bounds: tuple[int, int]) -> FeatureRelation:
-        """The relation of gene `idx` of `intervals`, inside the target's span, to the target."""
+                   target_bounds: tuple[int, int], open_ends: tuple[bool, bool] = (False, False)) -> FeatureRelation:
+        """
+        The relation of gene `idx` of `intervals`, inside the target's span, to the target. `open_ends` marks the
+        bounds, low then high, that are not target ends but junctions where a stitched target runs on into its next
+        piece: a gene crossing one does not cross the target there (#101).
+        """
         gene_strand = Strand(intervals.strands[idx])
-        spatial = Interval(target_bounds[0], target_bounds[1], target_strand).relate(
-            Interval(intervals.starts[idx], intervals.ends[idx], gene_strand))
+        gene_start, gene_end = int(intervals.starts[idx]), int(intervals.ends[idx])
+        low, high = target_bounds
+        spatial = Interval(min(low, gene_start) if open_ends[0] else low,
+                           max(high, gene_end) if open_ends[1] else high,
+                           target_strand).relate(Interval(gene_start, gene_end, gene_strand))
+        target_ends = tuple(bound for bound, is_open in zip(target_bounds, open_ends) if not is_open)
         return self._resolve_relation(contig, int(intervals.original_indices[idx]), gene_strand, spatial, 0, 0,
-                                      target_strand, target_bounds)
+                                      target_strand, target_ends)
 
     def _flank(self, candidate: FlankCandidate, span: TargetSpan) -> FeatureRelation:
         """The relation of a flank the flank search found on one side of `span` to its target."""
@@ -350,8 +358,11 @@ class LocusBuilder:
                                       candidate.gap, candidate.hops, span.strand, (span.start, span.end))
 
     def _resolve_relation(self, contig: str, orig_idx: int, gene_strand: Strand, spatial: Context, dist: int,
-                          topo: int, target_strand: Strand, target_bounds: tuple[int, int]) -> FeatureRelation:
-        """Creates a FeatureRelation for a gene, by its original index on its contig, and a target."""
+                          topo: int, target_strand: Strand, target_ends: tuple[int, ...]) -> FeatureRelation:
+        """
+        Creates a FeatureRelation for a gene, by its original index on its contig, and a target, whose ends on the
+        gene's contig are `target_ends`.
+        """
         feature = self.features[contig][orig_idx]  # type: GenomicFeature
         raw_pyfgs_gene = self.genes[contig][orig_idx]  # type: Gene
 
@@ -360,15 +371,12 @@ class LocusBuilder:
         if spatial in (Context.OVERLAPPING, Context.OVERLAPPING_START, Context.OVERLAPPING_END):
             effect = Effect.DISRUPTED
 
-        # If the gene was biologically broken by the insertion. `target_bounds` are on the target's own contig, so a
+        # If the gene was biologically broken by the insertion. `target_ends` are on the target's own contig, so a
         # gene reached across a link (topo > 0) cannot be checked against them (#64).
-        if topo == 0 and (raw_pyfgs_gene.insertions or raw_pyfgs_gene.deletions):
+        if topo == 0 and target_ends and (raw_pyfgs_gene.insertions or raw_pyfgs_gene.deletions):
             # Dynamically fetch the sequence from the genome for the mutation checker
             for mut in raw_pyfgs_gene.mutations(bytes(self.genome[contig])):  # type: Mutation
-                dist_to_start = abs(mut.pos - target_bounds[0])
-                dist_to_end = abs(mut.pos - target_bounds[1])
-
-                if dist_to_start <= 5 or dist_to_end <= 5:
+                if any(abs(mut.pos - end) <= 5 for end in target_ends):
                     effect = Effect.TRUNCATED if effect == Effect.NONE else effect | Effect.TRUNCATED
                     break
 
@@ -457,13 +465,16 @@ class LocusBuilder:
         # 2. FLANKS: upstream from the first fragment, downstream from the last
         self._add_flanks(locus, locus_ends.stitched(fragments))
 
-        # 3. INSIDE PASSENGERS (Sweep across ALL fragments, including unaligned synthetic bubbles)
-        for frag in fragments:
+        # 3. INSIDE PASSENGERS (Sweep across ALL fragments, including unaligned synthetic bubbles). Only the start of
+        # the first fragment and the end of the last, along the path, are target ends; the others are junctions (#101)
+        for i, frag in enumerate(fragments):
             f_ints = self.gene_intervals.get(frag.t_name)
             if f_ints:
+                runs_on_from, runs_on_to = i > 0, i < len(fragments) - 1
+                open_ends = (runs_on_from, runs_on_to) if frag.strand >= 0 else (runs_on_to, runs_on_from)
                 for idx in f_ints.query(frag.t_start, frag.t_end):
                     locus.passengers.append(self._passenger(frag.t_name, idx, f_ints, Strand(frag.strand),
-                                                            (frag.t_start, frag.t_end)))
+                                                            (frag.t_start, frag.t_end), open_ends))
 
         return locus
 
