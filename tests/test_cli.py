@@ -165,3 +165,17 @@ def test_help_names_flank_genes_and_not_hops():
     help_text = build_parser().format_help()
 
     assert "--flank-genes" in help_text and "--hops" not in help_text
+
+
+def test_overlap_gene_fraction_is_off_by_default():
+    assert build_parser().parse_args(_REQUIRED).overlap_gene_fraction is None
+
+
+def test_overlap_gene_fraction_takes_a_fraction():
+    assert build_parser().parse_args(_REQUIRED + ["--overlap-gene-fraction", "0.5"]).overlap_gene_fraction == 0.5
+
+
+@pytest.mark.parametrize("value", ["50", "-0.1", "half"])
+def test_overlap_gene_fraction_rejects_values_outside_zero_to_one(value):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(_REQUIRED + ["--overlap-gene-fraction", value])

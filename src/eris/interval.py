@@ -301,6 +301,22 @@ class IntervalBatch:
             original_indices=self.original_indices.copy()
         )
 
+
+# Functions ------------------------------------------------------------------------------------------------------------
+_ROUNDING_TOLERANCE = 1e-9  # bp; far below one base, far above the rounding error of a fraction times a gene length
+
+
+def inside_enough(inside_bp: Union[int, np.ndarray], length: Union[int, np.ndarray],
+                  fraction: float) -> Union[bool, np.ndarray]:
+    """
+    Whether a gene `length` bp long, with `inside_bp` of them inside a target, has at least `fraction` of its length
+    inside it: for a gene crossing a target end, whether it is the target's own gene (#102). Takes ints or arrays of
+    them. A small tolerance keeps exactly that fraction from falling short by floating-point rounding: 0.55 * 180 is
+    99.00000000000001.
+    """
+    return inside_bp >= fraction * length - _ROUNDING_TOLERANCE
+
+
 # Kernels --------------------------------------------------------------------------------------------------------------
 @jit(nopython=True, cache=True, nogil=True)
 def _query_kernel(starts, ends, q_start, q_end, max_len):

@@ -8,9 +8,9 @@ from typing import NamedTuple, Optional, cast
 
 import numpy as np
 
-from eris.constants import Context, Strand
+from eris.constants import CROSSING, Context, Strand
 from eris.graph import AssemblyGraph, Edge, is_self_link
-from eris.interval import Interval, IntervalBatch
+from eris.interval import Interval, IntervalBatch, inside_enough
 
 
 # The (start, end) of target alignments on one contig, read along the walk that enters it
@@ -82,6 +82,8 @@ class FlankCandidate(NamedTuple):
         gap: Flank distance in bp, never negative.
         hops: Links crossed to reach the gene; 0 on the target's own contig.
         strand: The gene's strand as the search reads it: flipped for a contig entered on its reverse strand.
+        inside_bp: The gene's bases inside the target, measured against where the target ends (past the contig end by
+            `beyond`, or past a hub's edge by a branch's `carried`); 0 for a gene that does not cross the target (#102).
     """
     contig: str
     gene_index: int
@@ -89,6 +91,7 @@ class FlankCandidate(NamedTuple):
     gap: int
     hops: int
     strand: Strand
+    inside_bp: int = 0
 
 
 class Flanks(NamedTuple):
@@ -139,10 +142,10 @@ class FlankSearch:
     BudgetRule). Genes further than `max_distance` from the target are left out wherever they lie (#55), and a gene the
     graph walk reports for one side is not reported again for the other (#54).
     """
-    __slots__ = ('graph', 'genes', 'budget', 'max_distance', 'rule')
+    __slots__ = ('graph', 'genes', 'budget', 'max_distance', 'rule', 'overlap_gene_fraction')
 
     def __init__(self, graph: AssemblyGraph, genes: Mapping[str, IntervalBatch], budget: int,
-                 max_distance: Optional[int], rule: BudgetRule):
+                 max_distance: Optional[int], rule: BudgetRule, overlap_gene_fraction: Optional[float] = None):
         """
         Args:
             graph: The assembly graph.
@@ -150,12 +153,15 @@ class FlankSearch:
             budget: Max flanks on each side.
             max_distance: Max flank distance in bp, on the target's own contig or across the graph; None for no limit.
             rule: How the budget is shared between links.
+            overlap_gene_fraction: A gene crossing a target end with at least this fraction of its length inside the
+                target is a piece of the target, skipped without using up the budget (#102); None to skip none.
         """
         self.graph = graph
         self.genes = genes
         self.budget = budget
         self.max_distance = max_distance
         self.rule = rule
+        self.overlap_gene_fraction = overlap_gene_fraction
 
     def search(self, first: TargetSpan, last: Optional[TargetSpan] = None, *,
                branches: Optional[HubBranches] = None) -> Flanks:
@@ -240,21 +246,29 @@ class FlankSearch:
         if side.direction == -1:
             # Upstream of a '+' target; the ends are unsorted where genes overlap
             idx = int(np.searchsorted(genes.ends, side.boundary, side='right'))
-            nearest_first: Iterable[int] = reversed(range(max(0, idx - self.budget), idx))
+            nearest_first: Iterable[int] = reversed(range(idx))
             gaps = side.boundary - genes.ends
         else:
             idx = int(np.searchsorted(genes.starts, side.boundary, side='left'))
-            nearest_first = range(idx, min(len(genes), idx + self.budget))
+            nearest_first = range(idx, len(genes))
             gaps = genes.starts - side.boundary
         original_indices = cast(np.ndarray, genes.original_indices)
-        found = []
+        found, taken = [], 0
         for i in nearest_first:
+            if taken >= self.budget:
+                break
+            strand = Strand(genes.strands[i])
+            start, end = int(genes.starts[i]), int(genes.ends[i])
+            context = side.target.relate(Interval(start, end, strand))
+            inside_bp = max(0, min(end, side.target.end) - max(start, side.target.start))
+            if (self.overlap_gene_fraction is not None and context in CROSSING
+                    and inside_enough(inside_bp, end - start, self.overlap_gene_fraction)):
+                continue  # a piece of the target, skipped without using up the budget (#102)
+            taken += 1
             gap = max(0, int(gaps[i]))
             if self.max_distance is not None and gap > self.max_distance:
                 continue
-            strand = Strand(genes.strands[i])
-            context = side.target.relate(Interval(int(genes.starts[i]), int(genes.ends[i]), strand))
-            found.append(FlankCandidate(side.contig, int(original_indices[i]), context, gap, 0, strand))
+            found.append(FlankCandidate(side.contig, int(original_indices[i]), context, gap, 0, strand, inside_bp))
         return found
 
     def _across_link(self, side: _Side, contig: str, strand: Strand, start: int, hops: int, budget: int,
@@ -263,10 +277,11 @@ class FlankSearch:
         """
         The flanks on a contig the graph walk enters on `strand`, starting at `start` relative to the target's end:
         up to `budget` genes from the end it is entered by, within the max flank distance, that no walk of this locus
-        has reported. A gene lying wholly inside the target, ending before the target's end (#100), or at least half
-        inside one of `targets`, read along the walk (#62), is a piece of a target: it is skipped without using up
-        the budget or being claimed. Returns them and the budget they use up, which counts genes reached back across a
-        circular origin that are then dropped.
+        has reported. A gene lying wholly inside the target, ending before the target's end (#100), with at least
+        `overlap_gene_fraction` of its length inside it (#102), or at least half inside one of `targets`, read along
+        the walk (#62), is a piece of a target: it is skipped without using up the budget or being claimed. Returns
+        them and the budget they use up, which counts genes reached back across a circular origin that are then
+        dropped.
         """
         genes = self.genes.get(contig)
         if genes is None:
@@ -280,6 +295,11 @@ class FlankSearch:
         walk_ends = genes.ends[in_walk_order] if forward else length - genes.starts[in_walk_order]
         # A gene ending before the target's end lies wholly inside the target, a piece of it (#100)
         skip = walk_ends + start <= 0
+        if self.overlap_gene_fraction is not None:
+            # Only a gene starting before the target's end crosses it; one starting at the end has nothing inside
+            relative_starts = walk_starts.astype(np.int64) + start
+            skip |= (relative_starts < 0) & inside_enough(-relative_starts, walk_ends - walk_starts,
+                                                          self.overlap_gene_fraction)
         if targets:
             skip |= _inside_targets(walk_starts, walk_ends, targets)
         outside_targets = ~skip
@@ -299,14 +319,14 @@ class FlankSearch:
             claimed.add((contig, index))
             if across_origin and not _before_target(genes, i, side):
                 continue
-            context, gap = side.context, gene_start
+            context, gap, inside_bp = side.context, gene_start, 0
             if gap < 0:
                 # A gene that runs back across the target's end, such as one starting in the next contig's overlap
                 # (#64): upstream crosses the target's start and downstream its end, as Interval.relate gives
                 context = Context.OVERLAPPING_START if side.context == Context.UPSTREAM else Context.OVERLAPPING_END
-                gap = 0
+                gap, inside_bp = 0, -gene_start  # it ends past the target's end, or it would have been skipped (#100)
             gene_strand = Strand(genes.strands[i] if forward else -genes.strands[i])
-            found.append(FlankCandidate(contig, index, context, gap, hops, gene_strand))
+            found.append(FlankCandidate(contig, index, context, gap, hops, gene_strand, inside_bp))
         return found, len(unclaimed)
 
 

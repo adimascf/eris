@@ -18,8 +18,8 @@ from eris.graph import AssemblyGraph, TopologyEngine
 from eris.flanks import FlankSearch, FlankCandidate, TargetSpan, BudgetRule
 from eris.hub import Hubs
 from eris.alignment import AlignmentBatch, AlignmentRecord, pooled_identity
-from eris.interval import IntervalBatch, Context, Strand, Interval
-from eris.constants import FeatureType, Orientation, Effect, DEFAULT_MAX_FLANK_DISTANCE
+from eris.interval import IntervalBatch, Context, Strand, Interval, inside_enough
+from eris.constants import CROSSING, FeatureType, Orientation, Effect, DEFAULT_MAX_FLANK_DISTANCE
 from eris.copy_number import CopyNumber, assign_copy_numbers
 from eris.locus_ends import Ends, LocusEnds
 
@@ -235,7 +235,7 @@ class LocusBuilder:
     identifies flanking and passenger genes for each identified locus.
     """
     __slots__ = ('topology_engine', 'genome', 'target_feature_type', 'locus_tolerance', 'features', 'genes',
-                 'gene_intervals', 'alignments', 'flank_search', 'hubs')
+                 'gene_intervals', 'alignments', 'flank_search', 'hubs', 'overlap_gene_fraction')
 
     def __init__(self, topology_engine: 'TopologyEngine', genome: 'GenomeAssembly',
                  target_feature_type: FeatureType = FeatureType.CDS,
@@ -243,7 +243,8 @@ class LocusBuilder:
                  features: dict[str, list[GenomicFeature]] = None,
                  genes: dict[str, list[Gene]] = None,
                  max_flank_distance: Optional[int] = DEFAULT_MAX_FLANK_DISTANCE,
-                 gene_intervals: Optional[dict[str, IntervalBatch]] = None):
+                 gene_intervals: Optional[dict[str, IntervalBatch]] = None,
+                 overlap_gene_fraction: Optional[float] = None):
         """
         Initialize the LocusBuilder.
 
@@ -259,8 +260,13 @@ class LocusBuilder:
                 graph; None for no limit.
             gene_intervals: Each contig's genes as intervals sorted by start, indexing `features` and `genes` by
                 their original indices.
+            overlap_gene_fraction: A gene crossing a target end with at least this fraction of its length inside the
+                target is the target's own gene: a passenger is INSIDE it, not disrupted, and a flank is skipped as a
+                piece of the target without using up the flank budget (#102). None to leave every crossing gene
+                crossing.
         """
         self.topology_engine = topology_engine
+        self.overlap_gene_fraction = overlap_gene_fraction
         self.genome = genome
         self.target_feature_type = target_feature_type
         self.locus_tolerance = locus_tolerance
@@ -270,7 +276,7 @@ class LocusBuilder:
         self.hubs = Hubs(topology_engine.graph)
         rule = BudgetRule.PER_BRANCH if self._collapse else BudgetRule.SHARED
         self.flank_search = FlankSearch(topology_engine.graph, self.gene_intervals, flank_budget, max_flank_distance,
-                                        rule)
+                                        rule, overlap_gene_fraction)
 
     @property
     def _collapse(self) -> bool:
@@ -336,40 +342,54 @@ class LocusBuilder:
         locus.downstream_flanks.extend(self._flank(c, ends.downstream) for c in flanks.downstream)
 
     def _passenger(self, contig: str, idx: int, intervals: 'IntervalBatch', target_strand: Strand,
-                   target_bounds: tuple[int, int], open_ends: tuple[bool, bool] = (False, False)) -> FeatureRelation:
+                   target_bounds: tuple[int, int], open_ends: tuple[bool, bool] = (False, False),
+                   beyond: tuple[int, int] = (0, 0)) -> FeatureRelation:
         """
         The relation of gene `idx` of `intervals`, inside the target's span, to the target. `open_ends` marks the
         bounds, low then high, that are not target ends but junctions where a stitched target runs on into its next
-        piece: a gene crossing one does not cross the target there (#101).
+        piece: a gene crossing one does not cross the target there (#101). `beyond` is the target bases, low then
+        high, that run on past the contig end beyond each bound (#66): a gene's bases between the bound and the
+        contig end are inside the target for --overlap-gene-fraction (#102), though the gene still crosses the bound.
         """
         gene_strand = Strand(intervals.strands[idx])
         gene_start, gene_end = int(intervals.starts[idx]), int(intervals.ends[idx])
         low, high = target_bounds
-        spatial = Interval(min(low, gene_start) if open_ends[0] else low,
-                           max(high, gene_end) if open_ends[1] else high,
-                           target_strand).relate(Interval(gene_start, gene_end, gene_strand))
+        target = Interval(min(low, gene_start) if open_ends[0] else low,
+                          max(high, gene_end) if open_ends[1] else high, target_strand)
+        spatial = target.relate(Interval(gene_start, gene_end, gene_strand))
         target_ends = tuple(bound for bound, is_open in zip(target_bounds, open_ends) if not is_open)
+        # The gene's bases inside the target, which runs on past a junction or a contig end (#102)
+        inside_bp = min(target.end + beyond[1], gene_end) - max(target.start - beyond[0], gene_start)
         return self._resolve_relation(contig, int(intervals.original_indices[idx]), gene_strand, spatial, 0, 0,
-                                      target_strand, target_ends)
+                                      target_strand, target_ends, inside_bp)
 
     def _flank(self, candidate: FlankCandidate, span: TargetSpan) -> FeatureRelation:
         """The relation of a flank the flank search found on one side of `span` to its target."""
         return self._resolve_relation(candidate.contig, candidate.gene_index, candidate.strand, candidate.context,
-                                      candidate.gap, candidate.hops, span.strand, (span.start, span.end))
+                                      candidate.gap, candidate.hops, span.strand, (span.start, span.end),
+                                      candidate.inside_bp)
 
     def _resolve_relation(self, contig: str, orig_idx: int, gene_strand: Strand, spatial: Context, dist: int,
-                          topo: int, target_strand: Strand, target_ends: tuple[int, ...]) -> FeatureRelation:
+                          topo: int, target_strand: Strand, target_ends: tuple[int, ...],
+                          inside_bp: int = 0) -> FeatureRelation:
         """
         Creates a FeatureRelation for a gene, by its original index on its contig, and a target, whose ends on the
-        gene's contig are `target_ends`.
+        gene's contig are `target_ends`. `inside_bp` is the gene's bases inside the target: a crossing passenger with
+        at least `overlap_gene_fraction` of its length inside is the target's own gene, so it is INSIDE, not disrupted
+        (#102). The flank search has already skipped such flanks.
         """
         feature = self.features[contig][orig_idx]  # type: GenomicFeature
         raw_pyfgs_gene = self.genes[contig][orig_idx]  # type: Gene
 
         effect = Effect.NONE
 
-        if spatial in (Context.OVERLAPPING, Context.OVERLAPPING_START, Context.OVERLAPPING_END):
-            effect = Effect.DISRUPTED
+        if spatial in CROSSING:
+            length = feature.bounding_end - feature.bounding_start
+            if self.overlap_gene_fraction is not None and inside_enough(inside_bp, length,
+                                                                        self.overlap_gene_fraction):
+                spatial = Context.INSIDE
+            else:
+                effect = Effect.DISRUPTED
 
         # If the gene was biologically broken by the insertion. `target_ends` are on the target's own contig, so a
         # gene reached across a link (topo > 0) cannot be checked against them (#64).
@@ -420,7 +440,7 @@ class LocusBuilder:
 
             for idx in gene_intervals.query(span.start, span.end):
                 locus.passengers.append(self._passenger(contig, idx, gene_intervals, span.strand,
-                                                        (span.start, span.end)))
+                                                        (span.start, span.end), beyond=_beyond_low_high(span)))
 
             self._add_flanks(locus, ends)
 
@@ -463,7 +483,8 @@ class LocusBuilder:
         )
 
         # 2. FLANKS: upstream from the first fragment, downstream from the last
-        self._add_flanks(locus, locus_ends.stitched(fragments))
+        ends = locus_ends.stitched(fragments)
+        self._add_flanks(locus, ends)
 
         # 3. INSIDE PASSENGERS (Sweep across ALL fragments, including unaligned synthetic bubbles). Only the start of
         # the first fragment and the end of the last, along the path, are target ends; the others are junctions (#101)
@@ -472,11 +493,23 @@ class LocusBuilder:
             if f_ints:
                 runs_on_from, runs_on_to = i > 0, i < len(fragments) - 1
                 open_ends = (runs_on_from, runs_on_to) if frag.strand >= 0 else (runs_on_to, runs_on_from)
+                # Only the outer ends can run on past a contig end: `ends.upstream` from the first fragment's start,
+                # `ends.downstream` from the last fragment's end
+                up = _beyond_low_high(ends.upstream) if not runs_on_from else (0, 0)
+                down = _beyond_low_high(ends.downstream) if not runs_on_to else (0, 0)
+                beyond = (up[0] + down[0], up[1] + down[1])
                 for idx in f_ints.query(frag.t_start, frag.t_end):
                     locus.passengers.append(self._passenger(frag.t_name, idx, f_ints, Strand(frag.strand),
-                                                            (frag.t_start, frag.t_end), open_ends))
+                                                            (frag.t_start, frag.t_end), open_ends, beyond))
 
         return locus
+
+
+def _beyond_low_high(span: TargetSpan) -> tuple[int, int]:
+    """The target bases a span runs on past the contig end beyond its low then its high bound (#66)."""
+    if span.strand == Strand.REVERSE:
+        return span.beyond_downstream, span.beyond_upstream
+    return span.beyond_upstream, span.beyond_downstream
 
 
 class Pipeline:
@@ -488,12 +521,13 @@ class Pipeline:
     for parallel contig processing.
     """
     __slots__ = ('target_db', '_gene_finder', 'flank_budget', 'locus_tolerance', '_executor', 'mode', 'min_coverage',
-                 'min_identity', 'max_flank_distance', 'graph')
+                 'min_identity', 'max_flank_distance', 'graph', 'overlap_gene_fraction')
     _THREAD_LOCAL = thread_local()
 
     def __init__(self, target_db: 'TargetDatabase', flank_budget: int = 3, locus_tolerance: int = 0,
                  max_workers: Optional[int] = None, mode: str = 'variant', min_coverage: float = 0.30,
-                 min_identity: float = 0.0, max_flank_distance: Optional[int] = DEFAULT_MAX_FLANK_DISTANCE):
+                 min_identity: float = 0.0, max_flank_distance: Optional[int] = DEFAULT_MAX_FLANK_DISTANCE,
+                 overlap_gene_fraction: Optional[float] = None):
         """
         Initialize the Pipeline.
 
@@ -507,6 +541,10 @@ class Pipeline:
             min_identity: Minimum target identity for a locus target to be reported.
             max_flank_distance: Max distance (bp) from a target to a flank, on its own contig or across the graph;
                 None for no limit.
+            overlap_gene_fraction: A gene crossing a target end with at least this fraction of its length inside the
+                target is the target's own gene: a passenger is INSIDE it, not disrupted, and a flank is skipped as a
+                piece of the target without using up the flank budget (#102). None to leave every crossing gene
+                crossing.
         """
         self.target_db = target_db
         self.flank_budget = flank_budget
@@ -515,6 +553,7 @@ class Pipeline:
         self.min_coverage = min_coverage
         self.min_identity = min_identity
         self.max_flank_distance = max_flank_distance
+        self.overlap_gene_fraction = overlap_gene_fraction
         self.graph: Optional[AssemblyGraph] = None  # the assembly graph of the genome last run, set by __call__
         self._gene_finder = GeneFinder(model=Model.Complete, whole_genome=False)
         self._executor = ThreadPoolExecutor(max_workers=max_workers)
@@ -586,6 +625,7 @@ class Pipeline:
             genes=gene_cds,
             max_flank_distance=self.max_flank_distance,
             gene_intervals=gene_intervals,
+            overlap_gene_fraction=self.overlap_gene_fraction,
         )
 
         loci = builder.assemble(alignments, min_coverage=self.min_coverage, min_identity=self.min_identity)
