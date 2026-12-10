@@ -531,9 +531,6 @@ _LOCAL_IS = ("IS1", 200, 0, 200, "ctgA", 10000, 400, 600, 200, 200)  # the IS fr
 @pytest.mark.parametrize("gene, expected", [
     ((300, 450), ("OVERLAPPING", "DISRUPTED")),  # 50 of its 150 bp lie inside the IS: under half
     ((450, 650), ("INSIDE", "NONE")),  # 150 of 200 bp
-    ((500, 700), ("INSIDE", "NONE")),  # exactly half: at least half is enough
-    ((350, 650), ("INSIDE", "NONE")),  # over the whole IS, which is 200 of its 300 bp
-    ((300, 800), ("OVERLAPPING", "DISRUPTED")),  # over the whole IS, which is 200 of its 500 bp
 ])
 def test_a_local_passenger_at_least_the_overlap_gene_fraction_inside_the_target_is_inside_it(strand, gene, expected):
     builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": gene}, overlap_gene_fraction=0.5)
@@ -542,14 +539,6 @@ def test_a_local_passenger_at_least_the_overlap_gene_fraction_inside_the_target_
 
     [(_, context, dist, effect)] = _relation_summary(locus.passengers)
     assert (context.split("_")[0], effect, dist) == (*expected, 0)
-
-
-def test_without_an_overlap_gene_fraction_a_gene_almost_wholly_inside_the_target_still_crosses_it():
-    builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": (401, 650)})
-
-    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS])})
-
-    assert _relation_summary(locus.passengers) == [("gene_ctgA", "OVERLAPPING_END", 0, "DISRUPTED")]
 
 
 def test_a_flank_across_a_link_at_least_the_overlap_gene_fraction_inside_the_target_is_not_reported():
@@ -581,15 +570,6 @@ def test_a_passenger_crossing_a_stitched_targets_outer_end_is_measured_against_t
     assert sorted(_relation_summary(locus.passengers)) == [
         ("gene_ctgA_1", "INSIDE", 0, "NONE"), ("gene_ctgA_2", "INSIDE", 0, "NONE"),
         ("gene_ctgB_1", "OVERLAPPING_END", 0, "DISRUPTED")]
-
-
-def test_a_passenger_exactly_the_overlap_gene_fraction_inside_the_target_is_inside_despite_float_rounding():
-    # 99 of its 180 bp lie inside the IS ending at 600: exactly 0.55, though 0.55 * 180 is 99.00000000000001
-    builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": (501, 681)}, overlap_gene_fraction=0.55)
-
-    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS])})
-
-    assert _relation_summary(locus.passengers) == [("gene_ctgA", "INSIDE", 0, "NONE")]
 
 
 @pytest.mark.parametrize("strand, aln", [

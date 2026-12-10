@@ -18,8 +18,9 @@ from eris.graph import AssemblyGraph, TopologyEngine
 from eris.flanks import FlankSearch, FlankCandidate, TargetSpan, BudgetRule
 from eris.hub import Hubs
 from eris.alignment import AlignmentBatch, AlignmentRecord, pooled_identity
-from eris.interval import IntervalBatch, Context, Strand, Interval, inside_enough
-from eris.constants import CROSSING, FeatureType, Orientation, Effect, DEFAULT_MAX_FLANK_DISTANCE
+from eris.interval import IntervalBatch, Context, Strand
+from eris.constants import FeatureType, Orientation, Effect, DEFAULT_MAX_FLANK_DISTANCE
+from eris.relation import End, Relation, relate
 from eris.copy_number import CopyNumber, assign_copy_numbers
 from eris.locus_ends import Ends, LocusEnds
 
@@ -276,7 +277,7 @@ class LocusBuilder:
         self.hubs = Hubs(topology_engine.graph)
         rule = BudgetRule.PER_BRANCH if self._collapse else BudgetRule.SHARED
         self.flank_search = FlankSearch(topology_engine.graph, self.gene_intervals, flank_budget, max_flank_distance,
-                                        rule, overlap_gene_fraction)
+                                        rule, overlap_gene_fraction, self._frameshifts)
 
     @property
     def _collapse(self) -> bool:
@@ -338,8 +339,8 @@ class LocusBuilder:
     def _add_flanks(self, locus: 'Locus', ends: Ends) -> None:
         """Searches for the flanks of a locus from its ends and adds them to it."""
         flanks = self.flank_search.search(ends.upstream, ends.downstream, branches=ends.branches)
-        locus.upstream_flanks.extend(self._flank(c, ends.upstream) for c in flanks.upstream)
-        locus.downstream_flanks.extend(self._flank(c, ends.downstream) for c in flanks.downstream)
+        locus.upstream_flanks.extend(self._flank(c) for c in flanks.upstream)
+        locus.downstream_flanks.extend(self._flank(c) for c in flanks.downstream)
 
     def _passenger(self, contig: str, idx: int, intervals: 'IntervalBatch', target_strand: Strand,
                    target_bounds: tuple[int, int], open_ends: tuple[bool, bool] = (False, False),
@@ -353,64 +354,37 @@ class LocusBuilder:
         """
         gene_strand = Strand(intervals.strands[idx])
         gene_start, gene_end = int(intervals.starts[idx]), int(intervals.ends[idx])
-        low, high = target_bounds
-        target = Interval(min(low, gene_start) if open_ends[0] else low,
-                          max(high, gene_end) if open_ends[1] else high, target_strand)
-        spatial = target.relate(Interval(gene_start, gene_end, gene_strand))
-        target_ends = tuple(bound for bound, is_open in zip(target_bounds, open_ends) if not is_open)
-        # The gene's bases inside the target, which runs on past a junction or a contig end (#102)
-        inside_bp = min(target.end + beyond[1], gene_end) - max(target.start - beyond[0], gene_start)
-        return self._resolve_relation(contig, int(intervals.original_indices[idx]), gene_strand, spatial, 0, 0,
-                                      target_strand, target_ends, inside_bp)
-
-    def _flank(self, candidate: FlankCandidate, span: TargetSpan) -> FeatureRelation:
-        """The relation of a flank the flank search found on one side of `span` to its target."""
-        return self._resolve_relation(candidate.contig, candidate.gene_index, candidate.strand, candidate.context,
-                                      candidate.gap, candidate.hops, span.strand, (span.start, span.end),
-                                      candidate.inside_bp)
-
-    def _resolve_relation(self, contig: str, orig_idx: int, gene_strand: Strand, spatial: Context, dist: int,
-                          topo: int, target_strand: Strand, target_ends: tuple[int, ...],
-                          inside_bp: int = 0) -> FeatureRelation:
-        """
-        Creates a FeatureRelation for a gene, by its original index on its contig, and a target, whose ends on the
-        gene's contig are `target_ends`. `inside_bp` is the gene's bases inside the target: a crossing passenger with
-        at least `overlap_gene_fraction` of its length inside is the target's own gene, so it is INSIDE, not disrupted
-        (#102). The flank search has already skipped such flanks.
-        """
-        feature = self.features[contig][orig_idx]  # type: GenomicFeature
-        raw_pyfgs_gene = self.genes[contig][orig_idx]  # type: Gene
-
-        effect = Effect.NONE
-
-        if spatial in CROSSING:
-            length = feature.bounding_end - feature.bounding_start
-            if self.overlap_gene_fraction is not None and inside_enough(inside_bp, length,
-                                                                        self.overlap_gene_fraction):
-                spatial = Context.INSIDE
-            else:
-                effect = Effect.DISRUPTED
-
-        # If the gene was biologically broken by the insertion. `target_ends` are on the target's own contig, so a
-        # gene reached across a link (topo > 0) cannot be checked against them (#64).
-        if topo == 0 and target_ends and (raw_pyfgs_gene.insertions or raw_pyfgs_gene.deletions):
-            # Dynamically fetch the sequence from the genome for the mutation checker
-            for mut in raw_pyfgs_gene.mutations(bytes(self.genome[contig])):  # type: Mutation
-                if any(abs(mut.pos - end) <= 5 for end in target_ends):
-                    effect = Effect.TRUNCATED if effect == Effect.NONE else effect | Effect.TRUNCATED
-                    break
-
-        if target_strand == Strand.UNSTRANDED or gene_strand == Strand.UNSTRANDED:
-            orientation = Orientation.NONE
-        elif target_strand == gene_strand:
-            orientation = Orientation.SAME
+        index = int(intervals.original_indices[idx])
+        low, high = (None if is_open else End(int(bound), int(runs_on))
+                     for bound, is_open, runs_on in zip(target_bounds, open_ends, beyond))
+        shifts = self._frameshifts(contig, index)
+        same_strand = (None if Strand.UNSTRANDED in (target_strand, gene_strand) else target_strand == gene_strand)
+        if target_strand == Strand.REVERSE:
+            # Read in the target's direction, the high bound is upstream
+            relation = relate(-gene_end, -gene_start, same_strand, upstream=_flip(high), downstream=_flip(low), hops=0,
+                              frameshifts=[-p for p in shifts], overlap_gene_fraction=self.overlap_gene_fraction)
         else:
-            orientation = Orientation.OPPOSITE
+            relation = relate(gene_start, gene_end, same_strand, upstream=low, downstream=high, hops=0,
+                              frameshifts=shifts, overlap_gene_fraction=self.overlap_gene_fraction)
+        return self._feature_relation(contig, index, 0, relation)
 
-        return FeatureRelation(
-            feature=feature, spatial=spatial, distance_bp=dist,
-            topological_dist=topo, orientation=orientation, effect=effect
-        )
+    def _flank(self, candidate: FlankCandidate) -> FeatureRelation:
+        """The relation of a flank the flank search found to its target."""
+        return self._feature_relation(candidate.contig, candidate.gene_index, candidate.hops, candidate.relation)
+
+    def _feature_relation(self, contig: str, index: int, hops: int, relation: Relation) -> FeatureRelation:
+        """A relation of the gene with `index` on `contig`, reached across `hops` links, with its feature."""
+        return FeatureRelation(feature=self.features[contig][index], spatial=relation.context,
+                               distance_bp=relation.distance_bp, topological_dist=hops,
+                               orientation=relation.orientation, effect=relation.effect)
+
+    def _frameshifts(self, contig: str, index: int) -> list[int]:
+        """The frameshift positions on its contig of the gene with `index` there, as pyfgs finds them."""
+        gene = self.genes[contig][index]  # type: Gene
+        if not (gene.insertions or gene.deletions):
+            return []
+        # Dynamically fetch the sequence from the genome for the mutation checker
+        return [mut.pos for mut in gene.mutations(bytes(self.genome[contig]))]
 
     def _build_local(self, contig: str, alignment_batch: 'AlignmentBatch', gene_intervals: 'IntervalBatch',
                      locus_ends: LocusEnds) -> list['Locus']:
@@ -503,6 +477,11 @@ class LocusBuilder:
                                                             (frag.t_start, frag.t_end), open_ends, beyond))
 
         return locus
+
+
+def _flip(end: Optional[End]) -> Optional[End]:
+    """A target end on a contig, as read on the contig's other strand."""
+    return None if end is None else End(-end.at, end.runs_on)
 
 
 def _beyond_low_high(span: TargetSpan) -> tuple[int, int]:
