@@ -263,8 +263,9 @@ class FlankSearch:
         """
         The flanks on a contig the graph walk enters on `strand`, starting at `start` relative to the target's end:
         up to `budget` genes from the end it is entered by, within the max flank distance, that no walk of this locus
-        has reported. A gene lying at least half inside one of `targets`, read along the walk, is skipped without
-        using up the budget (#62). Returns them and the budget they use up, which counts genes reached back across a
+        has reported. A gene lying wholly inside the target, ending before the target's end (#100), or at least half
+        inside one of `targets`, read along the walk (#62), is a piece of a target: it is skipped without using up
+        the budget or being claimed. Returns them and the budget they use up, which counts genes reached back across a
         circular origin that are then dropped.
         """
         genes = self.genes.get(contig)
@@ -273,15 +274,17 @@ class FlankSearch:
         n = len(genes)
         forward = strand == Strand.FORWARD
         length = self.graph.contig_lengths[contig]
+        # Where each gene starts and ends once the contig is read along the walk, relative to the target's end
+        in_walk_order = np.arange(n) if forward else np.arange(n)[::-1]
+        walk_starts = genes.starts[in_walk_order] if forward else length - genes.ends[in_walk_order]
+        walk_ends = genes.ends[in_walk_order] if forward else length - genes.starts[in_walk_order]
+        # A gene ending before the target's end lies wholly inside the target, a piece of it (#100)
+        skip = walk_ends + start <= 0
         if targets:
-            in_walk_order = np.arange(n) if forward else np.arange(n)[::-1]
-            walk_starts = genes.starts[in_walk_order] if forward else length - genes.ends[in_walk_order]
-            walk_ends = genes.ends[in_walk_order] if forward else length - genes.starts[in_walk_order]
-            first_n = in_walk_order[~_inside_targets(walk_starts, walk_ends, targets)][:budget]
-        else:
-            first_n = np.arange(0, min(n, budget)) if forward else np.arange(max(0, n - budget), n)[::-1]
-        # Where each gene starts once the contig is read along the walk, relative to the target's end
-        starts = (genes.starts[first_n] if forward else length - genes.ends[first_n]) + start
+            skip |= _inside_targets(walk_starts, walk_ends, targets)
+        kept = ~skip
+        first_n = in_walk_order[kept][:budget]
+        starts = walk_starts[kept][:budget] + start
         if self.max_distance is not None:
             keep = starts <= self.max_distance
             first_n, starts = first_n[keep], starts[keep]
