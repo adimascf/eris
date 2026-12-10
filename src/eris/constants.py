@@ -48,6 +48,10 @@ class Context(IntEnum):
     OVERLAPPING_END = auto()
 
 
+# The contexts of a gene that crosses a target end
+CROSSING = (Context.OVERLAPPING, Context.OVERLAPPING_START, Context.OVERLAPPING_END)
+
+
 class Strand(IntEnum):
     """
     Integer representation of genomic strand orientation.

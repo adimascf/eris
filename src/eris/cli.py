@@ -144,6 +144,11 @@ def build_parser() -> argparse.ArgumentParser:
     pipeline_args.add_argument('--min-identity', type=fraction, default=0.0, metavar='',
                         help='Minimum target identity (0.0 to 1.0; matching bases over aligned bases, gaps counted) '
                              'required to report a locus target. Stitched loci are pooled over their fragments')
+    pipeline_args.add_argument('--overlap-gene-fraction', type=fraction, default=None, metavar='',
+                        help='A gene crossing a target end with at least this fraction (0.0 to 1.0) of its length '
+                             'inside the target is taken as the target\'s own gene: a passenger is reported as '
+                             'INSIDE, not disrupted, and a flank is skipped without using up --flank-genes. Off by '
+                             'default')
 
     targets = parser.add_argument_group('🎯', 'Target arguments')
     targets.add_argument('-f', '--feature-type', choices=[e.value for e in FeatureType], metavar='',
@@ -190,7 +195,8 @@ def main():
     with (Pipeline(target_db, flank_budget=args.flank_genes, locus_tolerance=args.tolerance,
                    max_workers=args.max_workers, mode=args.mode,
                    min_coverage=args.min_coverage, min_identity=args.min_identity,
-                   max_flank_distance=args.max_flank_distance) as pipeline,
+                   max_flank_distance=args.max_flank_distance,
+                   overlap_gene_fraction=args.overlap_gene_fraction) as pipeline,
           OutputManager(args.outprefix, write_gff=not args.no_gff, write_faa=not args.no_faa, write_fna=not args.no_fna, mode=args.mode) as out):
 
         log.msg("⌛️ Running topological traversal...\n", flush=True)
