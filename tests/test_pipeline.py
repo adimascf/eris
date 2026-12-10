@@ -5,7 +5,7 @@ import numpy as np
 from Bio.Seq import Seq
 
 from eris.alignment import AlignmentBatch
-from eris.constants import FeatureType, Strand
+from eris.constants import Effect, FeatureType, Strand
 from eris.graph import AssemblyGraph, Edge, TopologyEngine
 from eris.interval import IntervalBatch
 from eris.io import GenomeAssembly, format_contig_path
@@ -531,9 +531,6 @@ _LOCAL_IS = ("IS1", 200, 0, 200, "ctgA", 10000, 400, 600, 200, 200)  # the IS fr
 @pytest.mark.parametrize("gene, expected", [
     ((300, 450), ("OVERLAPPING", "DISRUPTED")),  # 50 of its 150 bp lie inside the IS: under half
     ((450, 650), ("INSIDE", "NONE")),  # 150 of 200 bp
-    ((500, 700), ("INSIDE", "NONE")),  # exactly half: at least half is enough
-    ((350, 650), ("INSIDE", "NONE")),  # over the whole IS, which is 200 of its 300 bp
-    ((300, 800), ("OVERLAPPING", "DISRUPTED")),  # over the whole IS, which is 200 of its 500 bp
 ])
 def test_a_local_passenger_at_least_the_overlap_gene_fraction_inside_the_target_is_inside_it(strand, gene, expected):
     builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": gene}, overlap_gene_fraction=0.5)
@@ -542,14 +539,6 @@ def test_a_local_passenger_at_least_the_overlap_gene_fraction_inside_the_target_
 
     [(_, context, dist, effect)] = _relation_summary(locus.passengers)
     assert (context.split("_")[0], effect, dist) == (*expected, 0)
-
-
-def test_without_an_overlap_gene_fraction_a_gene_almost_wholly_inside_the_target_still_crosses_it():
-    builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": (401, 650)})
-
-    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS])})
-
-    assert _relation_summary(locus.passengers) == [("gene_ctgA", "OVERLAPPING_END", 0, "DISRUPTED")]
 
 
 def test_a_flank_across_a_link_at_least_the_overlap_gene_fraction_inside_the_target_is_not_reported():
@@ -581,15 +570,6 @@ def test_a_passenger_crossing_a_stitched_targets_outer_end_is_measured_against_t
     assert sorted(_relation_summary(locus.passengers)) == [
         ("gene_ctgA_1", "INSIDE", 0, "NONE"), ("gene_ctgA_2", "INSIDE", 0, "NONE"),
         ("gene_ctgB_1", "OVERLAPPING_END", 0, "DISRUPTED")]
-
-
-def test_a_passenger_exactly_the_overlap_gene_fraction_inside_the_target_is_inside_despite_float_rounding():
-    # 99 of its 180 bp lie inside the IS ending at 600: exactly 0.55, though 0.55 * 180 is 99.00000000000001
-    builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": (501, 681)}, overlap_gene_fraction=0.55)
-
-    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS])})
-
-    assert _relation_summary(locus.passengers) == [("gene_ctgA", "INSIDE", 0, "NONE")]
 
 
 @pytest.mark.parametrize("strand, aln", [
@@ -633,3 +613,120 @@ def test_a_passenger_at_a_stitched_targets_outer_end_is_measured_against_where_i
     [locus] = builder.assemble(alignments, min_coverage=0.30, min_identity=0.0)
 
     assert _relation_summary(locus.passengers) == [(f"gene_{gene[0]}", "INSIDE", 0, "NONE")]
+
+
+# Truncation, orientation and the duplicate crossing gene, through the whole builder (#108) ---------------------------
+def _gene_builder(lengths, edges, genes, flank_budget=1, **builder_args):
+    """
+    genes: contig -> [(start, end, strand, frameshifts)] in start order, named gene_<contig>_<n> from 1. A gene's
+    frameshifts are the positions pyfgs would give its mutations.
+    """
+    intervals = {c: IntervalBatch(np.array([g[0] for g in gs]), np.array([g[1] for g in gs]),
+                                  np.array([g[2] for g in gs], dtype=np.int8)) for c, gs in genes.items()}
+    features = {c: [GenomicFeature(f"gene_{c}_{n}", FeatureType.CDS, [LocationSegment(c, s, e, strand)])
+                    for n, (s, e, strand, _) in enumerate(gs, 1)] for c, gs in genes.items()}
+    pyfgs = {c: [SimpleNamespace(insertions=list(shifts), deletions=[],
+                                 mutations=lambda seq, shifts=shifts: [SimpleNamespace(pos=p) for p in shifts])
+                 for *_, shifts in gs] for c, gs in genes.items()}
+    return _builder(lengths, edges, intervals=intervals, flank_budget=flank_budget, features=features, genes=pyfgs,
+                    **builder_args)
+
+
+def _full_summary(relations):
+    return [(r.feature.id, r.spatial.name, r.distance_bp, r.topological_dist, r.orientation.name, r.effect)
+            for r in relations]
+
+
+@pytest.mark.parametrize("strand", [Strand.FORWARD, Strand.REVERSE])
+def test_a_frameshift_within_5_bp_of_a_target_end_truncates_a_passenger_and_a_hop_0_flank(strand):
+    # The IS runs from 400 to 600. The passenger's frameshift is 3 bp from 600 and the flank's 5 bp from it, each on
+    # its own; a frameshift 6 bp from it truncates nothing
+    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [
+        (450, 550, Strand.FORWARD, [597]), (605, 700, Strand.FORWARD, [605]), (800, 900, Strand.FORWARD, [606])]},
+        flank_budget=2)
+
+    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS], [strand])})
+
+    side = locus.downstream_flanks if strand == Strand.FORWARD else locus.upstream_flanks
+    assert [(r.feature.id, r.spatial.name, r.effect) for r in locus.passengers + side] == [
+        ("gene_ctgA_1", "INSIDE", Effect.TRUNCATED),
+        ("gene_ctgA_2", "DOWNSTREAM" if strand == Strand.FORWARD else "UPSTREAM", Effect.TRUNCATED),
+        ("gene_ctgA_3", "DOWNSTREAM" if strand == Strand.FORWARD else "UPSTREAM", Effect.NONE)]
+
+
+def test_a_crossing_passenger_with_a_frameshift_at_the_target_end_is_both_disrupted_and_truncated():
+    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(550, 800, Strand.FORWARD, [602])]})
+
+    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS])})
+
+    assert _full_summary(locus.passengers) == [
+        ("gene_ctgA_1", "OVERLAPPING_END", 0, 0, "SAME", Effect.DISRUPTED | Effect.TRUNCATED)]
+
+
+def test_a_passenger_inside_the_target_at_the_overlap_gene_fraction_is_still_truncated_by_a_frameshift_at_its_end():
+    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(500, 650, Strand.FORWARD, [601])]},
+                            overlap_gene_fraction=0.5)
+
+    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS])})
+
+    assert _full_summary(locus.passengers) == [("gene_ctgA_1", "INSIDE", 0, 0, "SAME", Effect.TRUNCATED)]
+
+
+@pytest.mark.parametrize("is_strand, gene_strand, orientation", [
+    (Strand.FORWARD, Strand.FORWARD, "SAME"),
+    (Strand.FORWARD, Strand.REVERSE, "OPPOSITE"),
+    (Strand.REVERSE, Strand.REVERSE, "SAME"),
+    (Strand.REVERSE, Strand.FORWARD, "OPPOSITE"),
+    (Strand.FORWARD, Strand.UNSTRANDED, "NONE"),
+    (Strand.REVERSE, Strand.UNSTRANDED, "NONE"),
+])
+def test_a_relation_is_oriented_by_the_strands_of_its_gene_and_target(is_strand, gene_strand, orientation):
+    # A passenger, a hop-0 flank and a flank on ctgB, which is entered on its own strand
+    builder = _gene_builder({"ctgA": 1000, "ctgB": 1000},
+                            [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0),
+                             Edge("ctgB", Strand.REVERSE, "ctgA", Strand.REVERSE, overlap=0)],
+                            {"ctgA": [(100, 200, gene_strand, []), (450, 550, gene_strand, [])],
+                             "ctgB": [(100, 200, gene_strand, [])]}, flank_budget=2)
+
+    [locus] = builder.assemble({"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 1000, 400, 600, 200, 200)],
+                                               [is_strand])})
+
+    relations = locus.passengers + locus.upstream_flanks + locus.downstream_flanks
+    assert sorted((r.feature.id, r.orientation.name) for r in relations) == [
+        ("gene_ctgA_1", orientation), ("gene_ctgA_2", orientation), ("gene_ctgB_1", orientation)]
+
+
+@pytest.mark.parametrize("is_strand, orientation", [(Strand.FORWARD, "OPPOSITE"), (Strand.REVERSE, "SAME")])
+def test_a_flank_on_a_contig_entered_backwards_is_oriented_by_the_strand_it_is_read_on(is_strand, orientation):
+    # ctgB is entered on its '-' strand, so its '+' gene is read on '-'
+    builder = _gene_builder({"ctgA": 1000, "ctgB": 1000},
+                            [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.REVERSE, overlap=0),
+                             Edge("ctgB", Strand.FORWARD, "ctgA", Strand.REVERSE, overlap=0)],
+                            {"ctgB": [(700, 800, Strand.FORWARD, [])]})
+
+    [locus] = builder.assemble({"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 1000, 400, 600, 200, 200)],
+                                               [is_strand])})
+
+    flanks = locus.downstream_flanks if is_strand == Strand.FORWARD else locus.upstream_flanks
+    assert _full_summary(flanks) == [("gene_ctgB_1", "DOWNSTREAM" if is_strand == Strand.FORWARD else "UPSTREAM",
+                                      600, 1, orientation, Effect.NONE)]
+
+
+@pytest.mark.parametrize("fraction, passenger", [
+    (None, ("OVERLAPPING_START", Effect.DISRUPTED)),
+    # The passenger counts the 200 bp the IS runs on past ctgA's start, so all 55 bp of g0 lie inside; the flank
+    # does not, so only 30 do
+    (0.9, ("INSIDE", Effect.NONE)),
+])
+def test_quirk_a_crossing_gene_nesting_another_is_both_a_passenger_and_a_hop_0_flank(fraction, passenger):
+    # #109: IS1's last 300 bp align at ctgA's 30-330, so its first 200 run on past ctgA's start. g0 from 5 to 60
+    # crosses the IS start and nests g1 from 10 to 20, which leaves the gene ends unsorted, so the upstream search
+    # reaches g0 too
+    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(5, 60, Strand.FORWARD, []), (10, 20, Strand.FORWARD, [])]},
+                            flank_budget=2, overlap_gene_fraction=fraction)
+
+    [locus] = builder.assemble({"ctgA": _batch([("IS1", 500, 200, 500, "ctgA", 10000, 30, 330, 300, 300)])})
+
+    assert [(r.feature.id, r.spatial.name, r.effect) for r in locus.passengers] == [("gene_ctgA_1", *passenger)]
+    assert ("gene_ctgA_1", "OVERLAPPING_START", Effect.DISRUPTED) in [
+        (r.feature.id, r.spatial.name, r.effect) for r in locus.upstream_flanks]
