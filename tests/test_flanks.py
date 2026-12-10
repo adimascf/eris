@@ -460,6 +460,20 @@ def test_a_hub_branch_is_measured_from_where_the_target_its_copy_carries_onto_it
     assert ("b2", 0, 100, 1) in _found(flanks.downstream)
 
 
+def test_a_gene_wholly_inside_the_target_a_hub_branch_carries_is_not_a_flank_and_uses_no_budget():
+    # b2 starts 100 bp back inside the hub and its copy carries the target 300 bp further, so the target ends at b2's
+    # 400; b3, read backwards with 200 bp carried, has the target end at its 800. Each branch's first gene lies wholly
+    # inside the target, so its next gene outward takes the branch's budget slot (#100)
+    genes = {**_HUB_GENES, "b2": [(50, 350), (500, 800)], "b3": [(600, 750), (850, 950)]}
+    search = _search(_HUB_LENGTHS, _HUB_EDGES, genes, rule=PER_BRANCH)
+    branches = HubBranches(downstream=(Branch(Edge("hub", F, "b2", F, overlap=100), 300),
+                                       Branch(Edge("hub", F, "b3", R), 200)))
+
+    flanks = search.search(_FIRST, _LAST, branches=branches)
+
+    assert _found(flanks.downstream) == [("b1", 0, 200, 0), ("b2", 1, 100, 1), ("b3", 0, 50, 1)]
+
+
 def test_a_search_never_enters_a_blocked_contig():
     search = _search(_HUB_LENGTHS, _HUB_EDGES, _HUB_GENES, rule=PER_BRANCH)
 

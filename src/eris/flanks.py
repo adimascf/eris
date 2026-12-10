@@ -282,9 +282,9 @@ class FlankSearch:
         skip = walk_ends + start <= 0
         if targets:
             skip |= _inside_targets(walk_starts, walk_ends, targets)
-        kept = ~skip
-        first_n = in_walk_order[kept][:budget]
-        starts = walk_starts[kept][:budget] + start
+        outside_targets = ~skip
+        first_n = in_walk_order[outside_targets][:budget]
+        starts = walk_starts[outside_targets][:budget] + start
         if self.max_distance is not None:
             keep = starts <= self.max_distance
             first_n, starts = first_n[keep], starts[keep]
