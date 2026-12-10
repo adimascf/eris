@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from eris.constants import Context, Orientation, Strand
+from eris.constants import Context, Effect, Orientation, Strand
 from eris.flanks import Branch, BudgetRule, FlankSearch, HubBranches, TargetSpan
 from eris.graph import AssemblyGraph, Edge, circular_contigs
 from eris.interval import IntervalBatch
@@ -10,13 +10,19 @@ PER_BRANCH, SHARED = BudgetRule.PER_BRANCH, BudgetRule.SHARED
 F, R = Strand.FORWARD, Strand.REVERSE
 
 
-def _search(lengths, edges, genes, budget=1, rule=SHARED, max_distance=None, overlap_gene_fraction=None):
-    """genes: contig -> [(start, end)] of its genes on '+', in start order. Circular contigs are found from `edges`."""
+def _search(lengths, edges, genes, budget=1, rule=SHARED, max_distance=None, overlap_gene_fraction=None,
+            frameshifts=None):
+    """
+    genes: contig -> [(start, end)] of its genes on '+', in start order. Circular contigs are found from `edges`.
+    frameshifts: (contig, gene index) -> the gene's frameshift positions.
+    """
     graph = AssemblyGraph(edges, lengths, circular_contigs(edges))
     batches = {c: IntervalBatch(np.array([s for s, _ in spans]), np.array([e for _, e in spans]),
                                 np.array([F] * len(spans), dtype=np.int8))
                for c, spans in genes.items()}
-    return FlankSearch(graph, batches, budget, max_distance, rule, overlap_gene_fraction)
+    shifts = frameshifts or {}
+    return FlankSearch(graph, batches, budget, max_distance, rule, overlap_gene_fraction,
+                       lambda contig, index: shifts.get((contig, index), ()))
 
 
 def _found(candidates):
@@ -637,3 +643,37 @@ def test_a_negative_flank_budget_finds_no_flanks_on_the_targets_own_contig():
     assert (flanks.upstream, flanks.downstream) == ([], [])
 
 
+
+
+# Frameshifts: TRUNCATED on the target's own contig only (ADR 0007) ---------------------------------------------------
+@pytest.mark.parametrize("strand, side", [(F, "downstream"), (R, "upstream")])
+@pytest.mark.parametrize("frameshift, effect", [(1003, Effect.TRUNCATED), (1006, Effect.NONE)])
+def test_a_hop_0_flank_with_a_frameshift_within_5_bp_of_the_target_end_is_truncated(strand, side, frameshift, effect):
+    # The target ends at 1000 on either strand: on '+' its end, read backwards its start
+    search = _search({"ctgA": 5000}, [], {"ctgA": [(1001, 1100)]}, frameshifts={("ctgA", 0): [frameshift]})
+
+    flanks = search.search(TargetSpan("ctgA", 800, 1000, strand))
+
+    assert [c.relation.effect for c in getattr(flanks, side)] == [effect]
+
+
+def test_a_flank_across_a_link_is_not_truncated_by_a_frameshift_at_the_target_end():
+    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=0)], {"ctgB": [(0, 100)]},
+                     frameshifts={("ctgB", 0): [0, 2]})
+
+    [flank] = search.search(TargetSpan("ctgA", 800, 1000, F)).downstream
+
+    assert (flank.hops, flank.relation.effect) == (1, Effect.NONE)
+
+
+def test_a_skipped_or_too_distant_gene_is_never_looked_up_for_frameshifts():
+    # The lookup reads the whole contig in production, so only genes reported as flanks pay for it
+    looked_up = []
+    # Crossing genes at both ends are half inside the target, and the gene from 4000 is 950 bp past it
+    search = _search({"ctgA": 10000}, [], {"ctgA": [(100, 200), (3000, 3100), (3400, 3500), (4000, 4100)]},
+                     budget=3, max_distance=500, overlap_gene_fraction=0.1)
+    search.frameshifts = lambda contig, index: looked_up.append(index) or ()
+
+    search.search(TargetSpan("ctgA", 150, 3050, F))
+
+    assert looked_up == [2]

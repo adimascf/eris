@@ -11,7 +11,7 @@ import numpy as np
 from eris.constants import Context, Strand
 from eris.graph import AssemblyGraph, Edge, is_self_link
 from eris.interval import Interval, IntervalBatch
-from eris.relation import End, Relation, relate
+from eris.relation import End, Relation, relate, same_strand
 
 
 # The (start, end) of target alignments on one contig, read along the walk that enters it
@@ -262,16 +262,19 @@ class FlankSearch:
                 break
             index, strand = int(original_indices[i]), Strand(genes.strands[i])
             start, end = int(genes.starts[i]), int(genes.ends[i])
-            shifts = self.frameshifts(side.contig, index) if self.frameshifts else ()
-            relation = relate(start if forward else -end, end if forward else -start, _same_strand(strand, target),
-                              upstream=upstream, downstream=downstream, hops=0,
-                              frameshifts=[p if forward else -p for p in shifts],
-                              overlap_gene_fraction=self.overlap_gene_fraction)
+            gene = (start, end) if forward else (-end, -start)
+            relation = relate(*gene, same_strand(strand, target.strand), upstream=upstream, downstream=downstream,
+                              hops=0, overlap_gene_fraction=self.overlap_gene_fraction)
             if relation.context == Context.INSIDE:
                 continue  # a piece of the target, skipped without using up the budget (#102)
             taken += 1
             if self.max_distance is not None and relation.distance_bp > self.max_distance:
                 continue
+            # Frameshifts only add TRUNCATED, so only reported genes are looked up: the lookup reads the whole contig
+            if shifts := (self.frameshifts(side.contig, index) if self.frameshifts else ()):
+                relation = relate(*gene, same_strand(strand, target.strand), upstream=upstream,
+                                  downstream=downstream, hops=0, frameshifts=[p if forward else -p for p in shifts],
+                                  overlap_gene_fraction=self.overlap_gene_fraction)
             found.append(FlankCandidate(side.contig, index, 0, relation))
         return found
 
@@ -302,9 +305,9 @@ class FlankSearch:
         # The walk runs downstream in the target's direction, or upstream against it
         downstream = side.context == Context.DOWNSTREAM
 
-        first_n: list[tuple[int, Relation]] = []  # the first genes outside the target, up to the budget
+        nearest: list[tuple[int, Relation]] = []  # (gene, relation) of the first genes outside the target, to budget
         for k in range(n):
-            if len(first_n) >= budget:
+            if len(nearest) >= budget:
                 break
             if in_targets[k]:
                 continue
@@ -312,19 +315,19 @@ class FlankSearch:
             # Relative to the target's end, along the walk
             gene_start, gene_end = int(walk_starts[k]) + int(start), int(walk_ends[k]) + int(start)
             gene_strand = Strand(genes.strands[i] if forward else -genes.strands[i])
-            same_strand = _same_strand(gene_strand, side.target)
+            same = same_strand(gene_strand, side.target.strand)
             if downstream:
-                relation = relate(gene_start, gene_end, same_strand, upstream=None, downstream=End(0), hops=hops,
+                relation = relate(gene_start, gene_end, same, upstream=None, downstream=End(0), hops=hops,
                                   overlap_gene_fraction=self.overlap_gene_fraction)
             else:
-                relation = relate(-gene_end, -gene_start, same_strand, upstream=End(0), downstream=None, hops=hops,
+                relation = relate(-gene_end, -gene_start, same, upstream=End(0), downstream=None, hops=hops,
                                   overlap_gene_fraction=self.overlap_gene_fraction)
             if relation.context != Context.INSIDE:
-                first_n.append((i, relation))
+                nearest.append((i, relation))
         if self.max_distance is not None:
-            first_n = [(i, r) for i, r in first_n if r.distance_bp <= self.max_distance]
+            nearest = [(i, r) for i, r in nearest if r.distance_bp <= self.max_distance]
         original_indices = cast(np.ndarray, genes.original_indices)
-        unclaimed = [(i, r) for i, r in first_n if (contig, int(original_indices[i])) not in claimed]
+        unclaimed = [(i, r) for i, r in nearest if (contig, int(original_indices[i])) not in claimed]
         across_origin = contig == side.contig and contig in self.graph.circular
 
         found = []
@@ -343,13 +346,6 @@ def _read_forward(strand: Strand) -> bool:
     if strand == Strand.UNSTRANDED:
         raise ValueError("A target span needs a strand to tell its upstream from its downstream")
     return strand == Strand.FORWARD
-
-
-def _same_strand(gene_strand: Strand, target: Interval) -> Optional[bool]:
-    """Whether a gene is on the target's strand; None when either has no strand."""
-    if gene_strand == Strand.UNSTRANDED or target.strand == Strand.UNSTRANDED:
-        return None
-    return gene_strand == target.strand
 
 
 def _before_target(genes: IntervalBatch, i: int, side: _Side) -> bool:

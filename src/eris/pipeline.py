@@ -20,7 +20,7 @@ from eris.hub import Hubs
 from eris.alignment import AlignmentBatch, AlignmentRecord, pooled_identity
 from eris.interval import IntervalBatch, Context, Strand
 from eris.constants import FeatureType, Orientation, Effect, DEFAULT_MAX_FLANK_DISTANCE
-from eris.relation import End, Relation, relate
+from eris.relation import End, Relation, relate, same_strand
 from eris.copy_number import CopyNumber, assign_copy_numbers
 from eris.locus_ends import Ends, LocusEnds
 
@@ -358,13 +358,13 @@ class LocusBuilder:
         low, high = (None if is_open else End(int(bound), int(runs_on))
                      for bound, is_open, runs_on in zip(target_bounds, open_ends, beyond))
         shifts = self._frameshifts(contig, index)
-        same_strand = (None if Strand.UNSTRANDED in (target_strand, gene_strand) else target_strand == gene_strand)
+        same = same_strand(gene_strand, target_strand)
         if target_strand == Strand.REVERSE:
             # Read in the target's direction, the high bound is upstream
-            relation = relate(-gene_end, -gene_start, same_strand, upstream=_flip(high), downstream=_flip(low), hops=0,
+            relation = relate(-gene_end, -gene_start, same, upstream=_flip(high), downstream=_flip(low), hops=0,
                               frameshifts=[-p for p in shifts], overlap_gene_fraction=self.overlap_gene_fraction)
         else:
-            relation = relate(gene_start, gene_end, same_strand, upstream=low, downstream=high, hops=0,
+            relation = relate(gene_start, gene_end, same, upstream=low, downstream=high, hops=0,
                               frameshifts=shifts, overlap_gene_fraction=self.overlap_gene_fraction)
         return self._feature_relation(contig, index, 0, relation)
 

@@ -5,7 +5,7 @@ insertion does to it. Every position here is read in the target's own direction,
 from collections.abc import Iterable
 from typing import NamedTuple, Optional
 
-from eris.constants import CROSSING, Context, Effect, Orientation
+from eris.constants import CROSSING, Context, Effect, Orientation, Strand
 
 
 # Constants ------------------------------------------------------------------------------------------------------------
@@ -20,8 +20,9 @@ class End(NamedTuple):
 
     Attributes:
         at: Where the end is: genes are judged crossing it, and their gap measured, here.
-        runs_on: Target bases that run on past `at`, outward, such as past a contig end (#66) or a repeat hub's edge
-            (#65). They count as inside the target for --overlap-gene-fraction (#102), but do not move the end.
+        runs_on: Target bases that run on past `at`, outward, such as past a contig end (#66). They count as inside
+            the target for --overlap-gene-fraction (#102), but do not move the end. Across a link, the walk measures
+            from where the target ends, past the contig end or a hub branch's edge (#65), so nothing runs on there.
     """
     at: int
     runs_on: int = 0
@@ -102,6 +103,13 @@ def inside_enough(inside_bp: int, length: int, fraction: float) -> bool:
     return inside_bp >= fraction * length - _ROUNDING_TOLERANCE
 
 
+def same_strand(gene: Strand, target: Strand) -> Optional[bool]:
+    """Whether a gene is on its target's strand, for `relate`; None when either has no strand."""
+    if Strand.UNSTRANDED in (gene, target):
+        return None
+    return gene == target
+
+
 def _crossing(crosses_upstream: bool, crosses_downstream: bool) -> Context:
     """The context of a gene not past either end, from the ends it crosses."""
     if crosses_upstream:
@@ -110,8 +118,10 @@ def _crossing(crosses_upstream: bool, crosses_downstream: bool) -> Context:
 
 
 def _inside_bp(start: int, end: int, upstream: Optional[End], downstream: Optional[End]) -> int:
-    """A gene's bases inside the target, which runs on past each end by its `runs_on`, and past a junction as far as
-    the gene does."""
+    """
+    A gene's bases inside the target, which runs on past each end by its `runs_on`, and past a junction as far as the
+    gene does.
+    """
     low = upstream.at - upstream.runs_on if upstream is not None else start
     high = downstream.at + downstream.runs_on if downstream is not None else end
     return min(high, end) - max(low, start)

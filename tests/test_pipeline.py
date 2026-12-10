@@ -615,7 +615,7 @@ def test_a_passenger_at_a_stitched_targets_outer_end_is_measured_against_where_i
     assert _relation_summary(locus.passengers) == [(f"gene_{gene[0]}", "INSIDE", 0, "NONE")]
 
 
-# Pins of today's relations, ahead of moving their rules into one module (#108) ----------------------------------------
+# Truncation, orientation and the duplicate crossing gene, through the whole builder (#108) ---------------------------
 def _gene_builder(lengths, edges, genes, flank_budget=1, **builder_args):
     """
     genes: contig -> [(start, end, strand, frameshifts)] in start order, named gene_<contig>_<n> from 1. A gene's
