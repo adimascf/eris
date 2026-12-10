@@ -476,3 +476,48 @@ def test_a_stitched_paths_walk_may_reenter_the_path_when_its_hub_has_no_branches
     assert [s.contig for s in locus.targets[0].segments] == ["a1", "hub", "b1"]
     assert [(f.feature.id, f.distance_bp, f.topological_dist) for f in locus.downstream_flanks] == [
         ("gene_a1", 4700, 1)]
+
+
+# Passengers of a stitched target (#101) ----------------------------------------------------------------------------
+@pytest.mark.parametrize("mode", ["variant", "collapse"])
+@pytest.mark.parametrize("strand, aln_a, aln_b, contexts", [
+    # The IS starts on ctgA and runs on into ctgB, its pieces stopping 2 bp short of the junction on either side
+    (Strand.FORWARD, (0, 498), (498, 1000), ("OVERLAPPING_START", "OVERLAPPING_END")),
+    # Read backwards, it starts on ctgB and runs back into ctgA
+    (Strand.REVERSE, (502, 1000), (0, 502), ("OVERLAPPING_END", "OVERLAPPING_START")),
+])
+def test_only_the_outer_ends_of_a_stitched_target_are_target_ends_for_its_passengers(
+        mode, strand, aln_a, aln_b, contexts):
+    # gene_ctgA_2 and gene_ctgB_1 cross the junction between the pieces, where the IS just continues; gene_ctgA_1
+    # and gene_ctgB_2 cross the target's outer ends
+    builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
+                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
+                             {"ctgA": [(400, 600), (900, 1000)], "ctgB": [(0, 100), (400, 600)]}, mode=mode)
+    alignments = {
+        "ctgA": _batch([("IS1", 1000, *aln_a, "ctgA", 1000, 500, 998, 498, 498)], [strand]),
+        "ctgB": _batch([("IS1", 1000, *aln_b, "ctgB", 1000, 2, 504, 502, 502)], [strand]),
+    }
+
+    [locus] = builder.assemble(alignments, min_coverage=0.30, min_identity=0.0)
+
+    outer_a, outer_b = contexts
+    assert sorted(_relation_summary(locus.passengers)) == [
+        ("gene_ctgA_1", outer_a, 0, "DISRUPTED"), ("gene_ctgA_2", "INSIDE", 0, "NONE"),
+        ("gene_ctgB_1", "INSIDE", 0, "NONE"), ("gene_ctgB_2", outer_b, 0, "DISRUPTED")]
+
+
+def test_a_frameshift_at_the_junction_between_pieces_of_a_stitched_target_does_not_truncate_its_passenger():
+    # gene_ctgA's frameshift at 997 is 1 bp from where ctgA's piece stops, but the IS runs on into ctgB there
+    builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
+                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
+                             {"ctgA": (900, 1000)})
+    builder.genes["ctgA"] = [SimpleNamespace(insertions=[997], deletions=[],
+                                             mutations=lambda seq: [SimpleNamespace(pos=997)])]
+    alignments = {
+        "ctgA": _batch([("IS1", 1000, 0, 498, "ctgA", 1000, 500, 998, 498, 498)]),
+        "ctgB": _batch([("IS1", 1000, 498, 1000, "ctgB", 1000, 2, 504, 502, 502)]),
+    }
+
+    [locus] = builder.assemble(alignments, min_coverage=0.30, min_identity=0.0)
+
+    assert _relation_summary(locus.passengers) == [("gene_ctgA", "INSIDE", 0, "NONE")]
