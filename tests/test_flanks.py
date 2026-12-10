@@ -183,6 +183,46 @@ def test_a_flank_across_a_link_is_measured_from_where_the_target_ends_past_the_c
     assert _found(getattr(flanks, side)) == [("ctgB", 0, 205, 1)]
 
 
+@pytest.mark.parametrize("strand, side, beyond", [(F, "downstream", "beyond_downstream"),
+                                                  (R, "upstream", "beyond_upstream")])
+def test_a_gene_wholly_inside_the_target_past_the_contig_end_is_not_a_flank_and_uses_no_budget(strand, side, beyond):
+    # ctgB starts at ctgA's 900 and the target ends 200 bp past the span's end at 995, at ctgB's 295: the gene from 50
+    # to 250 lies wholly inside it, a piece of the target, so the next gene outward takes the one budget slot (#100)
+    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)],
+                     {"ctgB": [(50, 250), (500, 800)]})
+
+    flanks = search.search(TargetSpan("ctgA", 695, 995, strand, **{beyond: 200}))
+
+    assert _found(getattr(flanks, side)) == [("ctgB", 1, 205, 1)]
+
+
+@pytest.mark.parametrize("strand, side, beyond, context", [
+    (F, "downstream", "beyond_downstream", Context.OVERLAPPING_END),
+    (R, "upstream", "beyond_upstream", Context.OVERLAPPING_START),
+])
+def test_a_gene_starting_inside_the_target_past_the_contig_end_and_ending_outside_overlaps_it(strand, side, beyond,
+                                                                                               context):
+    # The target ends at ctgB's 295, so the gene from 250 to 600 crosses its end
+    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)], {"ctgB": [(250, 600)]})
+
+    flanks = search.search(TargetSpan("ctgA", 695, 995, strand, **{beyond: 200}))
+
+    assert _contexts(getattr(flanks, side)) == [("ctgB", context, 0)]
+
+
+def test_a_gene_wholly_inside_the_target_is_not_claimed_so_the_other_side_still_reports_it():
+    # 'ctgB+ -> ctgA+' and 'ctgA+ -> ctgB+' share 100 bp. Upstream, searched first, ctgA starts at ctgB's 900, so
+    # ctgB's gene from 920 to 980 lies wholly in the overlap, inside the target starting at ctgA's 0. Downstream, ctgB
+    # starts at ctgA's 900, where the target ends, so the same gene sits 920 bp past it
+    edges = [Edge("ctgA", F, "ctgB", F, overlap=100), Edge("ctgB", F, "ctgA", F, overlap=100)]
+    search = _search({"ctgA": 1000, "ctgB": 1000}, edges, {"ctgB": [(920, 980)]})
+
+    flanks = search.search(TargetSpan("ctgA", 0, 900, F))
+
+    assert _found(flanks.upstream) == []
+    assert _found(flanks.downstream) == [("ctgB", 0, 920, 1)]
+
+
 @pytest.mark.parametrize("rule", [SHARED, PER_BRANCH])
 @pytest.mark.parametrize("limit, reported", [(549, False), (550, True)])
 def test_a_flank_across_links_is_reported_only_within_the_max_flank_distance(rule, limit, reported):
@@ -418,6 +458,20 @@ def test_a_hub_branch_is_measured_from_where_the_target_its_copy_carries_onto_it
     flanks = search.search(_FIRST, _LAST, branches=_branches(carried=100))
 
     assert ("b2", 0, 100, 1) in _found(flanks.downstream)
+
+
+def test_a_gene_wholly_inside_the_target_a_hub_branch_carries_is_not_a_flank_and_uses_no_budget():
+    # b2 starts 100 bp back inside the hub and its copy carries the target 300 bp further, so the target ends at b2's
+    # 400; b3, read backwards with 200 bp carried, has the target end at its 800. Each branch's first gene lies wholly
+    # inside the target, so its next gene outward takes the branch's budget slot (#100)
+    genes = {**_HUB_GENES, "b2": [(50, 350), (500, 800)], "b3": [(600, 750), (850, 950)]}
+    search = _search(_HUB_LENGTHS, _HUB_EDGES, genes, rule=PER_BRANCH)
+    branches = HubBranches(downstream=(Branch(Edge("hub", F, "b2", F, overlap=100), 300),
+                                       Branch(Edge("hub", F, "b3", R), 200)))
+
+    flanks = search.search(_FIRST, _LAST, branches=branches)
+
+    assert _found(flanks.downstream) == [("b1", 0, 200, 0), ("b2", 1, 100, 1), ("b3", 0, 50, 1)]
 
 
 def test_a_search_never_enters_a_blocked_contig():
