@@ -322,13 +322,16 @@ def test_a_gene_across_a_link_is_not_truncated_by_a_frameshift_at_the_is_coordin
     (Strand.REVERSE, (300, 450), "OVERLAPPING_END"),
 ])
 def test_a_local_gene_overlapping_the_is_upstream_end_overlaps_its_start_and_downstream_end_its_end(strand, gene, context):
-    # The graph walk follows the same convention: START is the upstream end in the IS's own direction
+    # The graph walk follows the same convention: START is the upstream end in the IS's own direction. A crossing gene
+    # is a flank on the side it sticks out of, not a passenger (#109)
     builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": gene})
     alignments = {"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 10000, 400, 600, 200, 200)], [strand])}
 
     [locus] = builder.assemble(alignments)
 
-    assert _relation_summary(locus.passengers) == [("gene_ctgA", context, 0, "DISRUPTED")]
+    side = locus.upstream_flanks if context == "OVERLAPPING_START" else locus.downstream_flanks
+    assert locus.passengers == []
+    assert _relation_summary(side) == [("gene_ctgA", context, 0, "DISRUPTED")]
 
 
 def _hub_locus(mode, extra_alignments=None):
@@ -488,8 +491,8 @@ def test_a_stitched_paths_walk_may_reenter_the_path_when_its_hub_has_no_branches
 ])
 def test_only_the_outer_ends_of_a_stitched_target_are_target_ends_for_its_passengers(
         mode, strand, aln_a, aln_b, contexts):
-    # gene_ctgA_2 and gene_ctgB_1 cross the junction between the pieces, where the IS just continues; gene_ctgA_1
-    # and gene_ctgB_2 cross the target's outer ends
+    # gene_ctgA_2 and gene_ctgB_1 cross the junction between the pieces, where the IS just continues, so they are
+    # passengers; gene_ctgA_1 and gene_ctgB_2 cross the target's outer ends, so they are flanks (#109)
     builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
                              [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
                              {"ctgA": [(400, 600), (900, 1000)], "ctgB": [(0, 100), (400, 600)]}, mode=mode)
@@ -502,8 +505,9 @@ def test_only_the_outer_ends_of_a_stitched_target_are_target_ends_for_its_passen
 
     outer_a, outer_b = contexts
     assert sorted(_relation_summary(locus.passengers)) == [
-        ("gene_ctgA_1", outer_a, 0, "DISRUPTED"), ("gene_ctgA_2", "INSIDE", 0, "NONE"),
-        ("gene_ctgB_1", "INSIDE", 0, "NONE"), ("gene_ctgB_2", outer_b, 0, "DISRUPTED")]
+        ("gene_ctgA_2", "INSIDE", 0, "NONE"), ("gene_ctgB_1", "INSIDE", 0, "NONE")]
+    assert sorted(_relation_summary(locus.upstream_flanks + locus.downstream_flanks)) == [
+        ("gene_ctgA_1", outer_a, 0, "DISRUPTED"), ("gene_ctgB_2", outer_b, 0, "DISRUPTED")]
 
 
 def test_a_frameshift_at_the_junction_between_pieces_of_a_stitched_target_does_not_truncate_its_passenger():
@@ -532,13 +536,17 @@ _LOCAL_IS = ("IS1", 200, 0, 200, "ctgA", 10000, 400, 600, 200, 200)  # the IS fr
     ((300, 450), ("OVERLAPPING", "DISRUPTED")),  # 50 of its 150 bp lie inside the IS: under half
     ((450, 650), ("INSIDE", "NONE")),  # 150 of 200 bp
 ])
-def test_a_local_passenger_at_least_the_overlap_gene_fraction_inside_the_target_is_inside_it(strand, gene, expected):
+def test_a_local_crossing_gene_at_least_the_overlap_gene_fraction_inside_the_target_is_a_passenger(strand, gene,
+                                                                                                    expected):
+    # Otherwise it is a flank (#109)
     builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": gene}, overlap_gene_fraction=0.5)
 
     [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS], [strand])})
 
-    [(_, context, dist, effect)] = _relation_summary(locus.passengers)
+    relations = locus.passengers + locus.upstream_flanks + locus.downstream_flanks
+    [(_, context, dist, effect)] = _relation_summary(relations)
     assert (context.split("_")[0], effect, dist) == (*expected, 0)
+    assert (locus.passengers != []) == (context == "INSIDE")
 
 
 def test_a_flank_across_a_link_at_least_the_overlap_gene_fraction_inside_the_target_is_not_reported():
@@ -568,8 +576,8 @@ def test_a_passenger_crossing_a_stitched_targets_outer_end_is_measured_against_t
     [locus] = builder.assemble(alignments, min_coverage=0.30, min_identity=0.0)
 
     assert sorted(_relation_summary(locus.passengers)) == [
-        ("gene_ctgA_1", "INSIDE", 0, "NONE"), ("gene_ctgA_2", "INSIDE", 0, "NONE"),
-        ("gene_ctgB_1", "OVERLAPPING_END", 0, "DISRUPTED")]
+        ("gene_ctgA_1", "INSIDE", 0, "NONE"), ("gene_ctgA_2", "INSIDE", 0, "NONE")]
+    assert _relation_summary(locus.downstream_flanks) == [("gene_ctgB_1", "OVERLAPPING_END", 0, "DISRUPTED")]
 
 
 @pytest.mark.parametrize("strand, aln", [
@@ -654,12 +662,12 @@ def test_a_frameshift_within_5_bp_of_a_target_end_truncates_a_passenger_and_a_ho
         ("gene_ctgA_3", "DOWNSTREAM" if strand == Strand.FORWARD else "UPSTREAM", Effect.NONE)]
 
 
-def test_a_crossing_passenger_with_a_frameshift_at_the_target_end_is_both_disrupted_and_truncated():
+def test_a_crossing_gene_with_a_frameshift_at_the_target_end_is_both_disrupted_and_truncated():
     builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(550, 800, Strand.FORWARD, [602])]})
 
     [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS])})
 
-    assert _full_summary(locus.passengers) == [
+    assert _full_summary(locus.downstream_flanks) == [
         ("gene_ctgA_1", "OVERLAPPING_END", 0, 0, "SAME", Effect.DISRUPTED | Effect.TRUNCATED)]
 
 
@@ -712,21 +720,18 @@ def test_a_flank_on_a_contig_entered_backwards_is_oriented_by_the_strand_it_is_r
                                       600, 1, orientation, Effect.NONE)]
 
 
-@pytest.mark.parametrize("fraction, passenger", [
-    (None, ("OVERLAPPING_START", Effect.DISRUPTED)),
-    # The passenger counts the 200 bp the IS runs on past ctgA's start, so all 55 bp of g0 lie inside; the flank
-    # does not, so only 30 do
-    (0.9, ("INSIDE", Effect.NONE)),
+@pytest.mark.parametrize("fraction, passengers, upstream", [
+    (None, [], [("gene_ctgA_1", "OVERLAPPING_START", Effect.DISRUPTED), ("gene_ctgA_2", "UPSTREAM", Effect.NONE)]),
+    # Both count the 200 bp the IS runs on past ctgA's start, so all 55 bp of g0 lie inside
+    (0.9, [("gene_ctgA_1", "INSIDE", Effect.NONE)], [("gene_ctgA_2", "UPSTREAM", Effect.NONE)]),
 ])
-def test_quirk_a_crossing_gene_nesting_another_is_both_a_passenger_and_a_hop_0_flank(fraction, passenger):
+def test_a_crossing_gene_nesting_another_is_reported_once_with_one_verdict(fraction, passengers, upstream):
     # #109: IS1's last 300 bp align at ctgA's 30-330, so its first 200 run on past ctgA's start. g0 from 5 to 60
-    # crosses the IS start and nests g1 from 10 to 20, which leaves the gene ends unsorted, so the upstream search
-    # reaches g0 too
+    # crosses the IS start and nests g1 from 10 to 20, which leaves the gene ends unsorted
     builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(5, 60, Strand.FORWARD, []), (10, 20, Strand.FORWARD, [])]},
                             flank_budget=2, overlap_gene_fraction=fraction)
 
     [locus] = builder.assemble({"ctgA": _batch([("IS1", 500, 200, 500, "ctgA", 10000, 30, 330, 300, 300)])})
 
-    assert [(r.feature.id, r.spatial.name, r.effect) for r in locus.passengers] == [("gene_ctgA_1", *passenger)]
-    assert ("gene_ctgA_1", "OVERLAPPING_START", Effect.DISRUPTED) in [
-        (r.feature.id, r.spatial.name, r.effect) for r in locus.upstream_flanks]
+    assert [(r.feature.id, r.spatial.name, r.effect) for r in locus.passengers] == passengers
+    assert [(r.feature.id, r.spatial.name, r.effect) for r in locus.upstream_flanks] == upstream

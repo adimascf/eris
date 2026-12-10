@@ -413,8 +413,8 @@ class LocusBuilder:
             )
 
             for idx in gene_intervals.query(span.start, span.end):
-                locus.passengers.append(self._passenger(contig, idx, gene_intervals, span.strand,
-                                                        (span.start, span.end), beyond=_beyond_low_high(span)))
+                _add_passenger(locus, self._passenger(contig, idx, gene_intervals, span.strand,
+                                                      (span.start, span.end), beyond=_beyond_low_high(span)))
 
             self._add_flanks(locus, ends)
 
@@ -473,10 +473,19 @@ class LocusBuilder:
                 down = _beyond_low_high(ends.downstream) if not runs_on_to else (0, 0)
                 beyond = (up[0] + down[0], up[1] + down[1])
                 for idx in f_ints.query(frag.t_start, frag.t_end):
-                    locus.passengers.append(self._passenger(frag.t_name, idx, f_ints, Strand(frag.strand),
-                                                            (frag.t_start, frag.t_end), open_ends, beyond))
+                    _add_passenger(locus, self._passenger(frag.t_name, idx, f_ints, Strand(frag.strand),
+                                                          (frag.t_start, frag.t_end), open_ends, beyond))
 
         return locus
+
+
+def _add_passenger(locus: 'Locus', relation: FeatureRelation) -> None:
+    """
+    Adds a gene the passenger sweep found to a locus's passengers if it lies inside the target. A gene crossing an
+    outer end of the target is a flank on the side it sticks out of, which the flank search reports (#109).
+    """
+    if relation.spatial == Context.INSIDE:
+        locus.passengers.append(relation)
 
 
 def _flip(end: Optional[End]) -> Optional[End]:

@@ -74,12 +74,15 @@ class LocusEnds:
         strand, plus its repeat hub's branches.
         """
         first, last = fragments[0], fragments[-1]
+        pieces = len(fragments) > 1  # the first runs on into the next piece downstream, the last on from one upstream
         upstream = TargetSpan(first.t_name, first.t_start, first.t_end, Strand(first.strand),
                               beyond_upstream=_beyond_contig_end([first], Strand(first.strand), Context.UPSTREAM,
-                                                                 self._graph))
+                                                                 self._graph),
+                              downstream_junction=pieces)
         downstream = TargetSpan(last.t_name, last.t_start, last.t_end, Strand(last.strand),
                                 beyond_downstream=_beyond_contig_end([last], Strand(last.strand), Context.DOWNSTREAM,
-                                                                     self._graph))
+                                                                     self._graph),
+                                upstream_junction=pieces)
         return Ends(upstream, downstream, self._branches(fragments))
 
     def _branches(self, fragments: list[AlignmentRecord]) -> Optional[HubBranches]:

@@ -396,6 +396,8 @@ KNOWN_RELATION_MISSES = {
         ("IS26", "downstream", "EC958_RS26485"): "gene",
         ("IS26", "downstream", "EC958_RS29660"): "gene",
         ("IS26", "upstream", "EC958_RS29475"): "gene",
+        # The IS's own transposase piece crossing its end, 217 of its 282 bp inside, is now the nearest flank (#109)
+        ("IS3411", "downstream", "EC958_RS20830"): "budget",
         ("IS3411", "upstream", "EC958_RS29355"): "gene",
         ("IS600", "downstream", "EC958_RS28175"): "gene",
         ("IS609", "downstream", "EC958_RS10865"): "gene",
@@ -660,7 +662,6 @@ KNOWN_ASSIGNMENT_ERRORS = {
         (("ISEc23", "downstream", "2420376_8630_9643"), "FN_budget"),
         (("ISEc23", "upstream", "2420074_39_434"), "FN_budget"),
         (("ISEc23", "upstream", "2421212_6881_8077"), "FN_budget"),
-        (("ISEc23", "downstream", "2419792_2510_2785"), "FN_group"),
         (("ISEc52", "upstream", "2416971_22_225"), "FN_group"),
         (("IS26", "upstream", "2418902_4830_5795"), "FN_side"),
         (("IS609", "downstream", "2419940_30823_31236"), "FN_side"),
@@ -671,6 +672,7 @@ KNOWN_ASSIGNMENT_ERRORS = {
         (("IS26", "downstream", "2419936_10176_11081"), "FN_unreported"),
         (("IS26", "downstream", "2420268_803_1522"), "FN_unreported"),
         (("IS609", "upstream", "2419948_17153_17650"), "FN_unreported"),
+        (("ISEc23", "downstream", "2419792_2510_2785"), "FN_unreported"),
         (("IS609", "upstream", "2421278_133398_135122"), "FN_unreported"),
         (("ISEc23", "downstream", "2420362_10091_10168"), "FN_unreported"),
         (("IS3411", "downstream", "2419496_1_495"), "FP_group"),
@@ -737,7 +739,6 @@ KNOWN_DISTANCE_BAND_ERRORS = {
         ("ISEc12", "upstream", "2420380_1_165"),
     },
     ("real", "variant"): {
-        ("IS1A", "downstream", "2420448_1187_1312"),
         ("IS26", "downstream", "2418527_3_512"),
         ("ISCfr4", "downstream", "2418565_61906_64563"),
         ("ISEc12", "downstream", "2339717_2_106"),
