@@ -13,13 +13,18 @@ and disagree with the bedtools distances they came from.
 
 Upstream and downstream are relative to the IS's strand, as in the curated table and in eris.
 
-The curator's per-IS effect is kept in `curated_effect`. "Upregulates" is not scored (see
-docs/adr/0002-relation-benchmark-truth.md), so its relations get effect `none`. A flank that lies inside another truth
-IS (adjacent IS pairs such as IS30/ISSd1) is kept, with that IS in `inside_is`, so the benchmark can leave its
-effect unscored: its overlap with the IS comes from the IS boundaries, not from an insertion.
+A flank's effect comes from the annotation alone, not from the curator's verdict (docs/adr/0009). It is `disrupted`
+when the CDS is a piece of a gene the IS split: it crosses an end of the IS, or it is partial, lies within the window
+(60 bp) outside the IS, and its open end faces the IS. Every other flank is `none`, including a partial CDS whose open
+end faces away (something else cut it) and a pseudo CDS that is complete at both ends. Split-gene pieces the curated
+table does not list, on either side and either strand, are added. The curator's per-IS effect is kept in
+`curated_effect` for reference; upregulation is not scored (docs/adr/0002). A flank that overlaps another truth target
+(adjacent IS pairs such as IS30/ISSd1) is kept, with that target in `overlaps_target`, so the benchmark can leave its
+effect unscored: its overlap comes from the target boundaries, not from an insertion. Targets are matched by
+coordinates only, never by product name.
 
 Usage:
-    uv run python scripts/build_relation_truth.py CURATED GFF BED [-o OUT] [-r REVIEW]
+    uv run python scripts/build_relation_truth.py CURATED GFF BED [-o OUT] [-r REVIEW] [-w WINDOW]
 
     CURATED  NZ_HG941718.1_IS_cds_effect.txt (chromosome NZ_HG941718.1 and plasmid pEC958 NZ_HG941719.1)
     GFF      GCF_000285655.3_EC958.v1_genomic.gff.gz
@@ -38,10 +43,11 @@ TAG_PATTERN = re.compile(r'(E?C958_RS\d+)\s*(?:\(([^)]*)\)?)?')
 CURATED_SIDES = ('downstream', 'upstream')
 DISTANCE_TOLERANCE = 100  # bp between the curated and recomputed distance before a relation is reviewed
 MAX_REACH = 10_000  # bp; a curated CDS further from its IS than this is almost certainly a wrong locus tag
+SPLIT_WINDOW = 60  # bp; every IS-facing partial CDS in EC958 lies 0-60 bp from the BED end (docs/adr/0009)
 TRUTH_FIELDS = ['is_id', 'replicon', 'is_start', 'is_end', 'is_strand', 'side', 'locus_tag', 'gene', 'product',
                 'cds_start', 'cds_end', 'cds_strand', 'partial', 'pseudo', 'distance_bp', 'effect', 'curated_effect',
-                'inside_is', 'note']
-SCORED_EFFECTS = ('disrupts', 'no effect', 'upregulates')  # curated effects that are not review items
+                'overlaps_target', 'note']
+CURATED_EFFECTS = ('disrupts', 'no effect', 'upregulates')  # curated effects that are not review items
 
 
 @dataclass
@@ -54,6 +60,9 @@ class Cds:
     pseudo: bool
     gene: str = ''
     product: str = ''
+    open_start: bool = False  # start_range: the CDS runs on past its genomic start
+    open_end: bool = False  # end_range: past its genomic end
+    coding: bool = True  # has a CDS line; tRNA and rRNA genes do not
 
 
 def strip_refseq(replicon: str) -> str:
@@ -65,6 +74,7 @@ def read_gff(path: Path) -> dict[str, Cds]:
     """Indexes genes and pseudogenes by locus tag; products come from their CDS lines."""
     opener = gzip.open if path.suffix == '.gz' else open
     genes, products = {}, {}
+    open_ends: dict[str, tuple[bool, bool]] = {}  # locus tag -> (start_range, end_range) on its gene or CDS
     with opener(path, 'rt') as handle:
         for line in handle:
             if line.startswith('#'):
@@ -81,8 +91,14 @@ def read_gff(path: Path) -> dict[str, Cds]:
                                  gene=attrs.get('gene', ''))
             elif ftype == 'CDS':
                 products.setdefault(tag, attrs.get('product', '').replace('%2C', ',').replace('%3B', ';'))
+            else:
+                continue
+            open_start, open_end = open_ends.get(tag, (False, False))
+            open_ends[tag] = (open_start or 'start_range' in attrs, open_end or 'end_range' in attrs)
     for tag, cds in genes.items():
         cds.product = products.get(tag, '')
+        cds.coding = tag in products
+        cds.open_start, cds.open_end = open_ends.get(tag, (False, False))
     return genes
 
 
@@ -131,24 +147,28 @@ def relate(is_start: int, is_end: int, is_strand: str, cds: Cds) -> tuple[str, i
     return ('downstream' if genome_side == downstream_side else 'upstream'), distance
 
 
-def relation_effect(row_effect: str, side: str, cds: Cds, distance: int) -> str:
+def split_effect(is_start: int, is_end: int, cds: Cds, window: int = SPLIT_WINDOW) -> str:
     """
-    The curated effect is per IS; it applies to a flanking CDS that the insertion split, which the annotation
-    marks as partial or pseudo (or which overlaps the IS). The IS's own genes (inside) are never disrupted.
-    Upregulation is not scored, so an upregulating IS's flanks get `none`.
+    `disrupted` when the CDS is a piece of a gene the IS split, on either strand: it crosses an end of the IS, or it
+    is partial, lies at most `window` bp outside the IS, and its open end faces the IS. Otherwise `none`; a CDS
+    inside the IS (its own genes) is never disrupted.
     """
-    row_effect = row_effect.strip().lower()
-    if row_effect not in SCORED_EFFECTS:
-        return 'uncertain'
-    if row_effect == 'disrupts' and side in ('downstream', 'upstream') and (cds.partial or cds.pseudo or distance < 0):
+    if is_start <= cds.start and cds.end <= is_end:
+        return 'none'
+    if cds.start < is_start < cds.end or cds.start < is_end < cds.end:
         return 'disrupted'
+    if cds.partial:
+        if cds.end <= is_start and cds.open_end and is_start - cds.end <= window:
+            return 'disrupted'
+        if cds.start >= is_end and cds.open_start and cds.start - is_end <= window:
+            return 'disrupted'
     return 'none'
 
 
-def inside_is(cds: Cds, bed: dict, exclude: str) -> str:
-    """The name of another truth IS that contains the CDS, or '' when there is none."""
+def overlapping_target(cds: Cds, bed: dict, exclude: tuple[str, int, int]) -> str:
+    """The name of a truth target other than `exclude` that the CDS overlaps, or '' when there is none."""
     for (replicon, start, end), (name, _) in bed.items():
-        if name != exclude and replicon == cds.replicon and cds.start >= start and cds.end <= end:
+        if (replicon, start, end) != exclude and replicon == cds.replicon and cds.start < end and start < cds.end:
             return name
     return ''
 
@@ -159,7 +179,8 @@ def cds_fields(tag: str, cds: Cds) -> dict:
             'cds_strand': cds.strand, 'partial': cds.partial, 'pseudo': cds.pseudo}
 
 
-def build(curated: list[dict], genes: dict[str, Cds], bed: dict) -> tuple[list[dict], list[dict]]:
+def build(curated: list[dict], genes: dict[str, Cds], bed: dict,
+          window: int = SPLIT_WINDOW) -> tuple[list[dict], list[dict]]:
     truth, review = [], []
     genes_inside = {}
     for (replicon, start, end) in bed:
@@ -180,14 +201,23 @@ def build(curated: list[dict], genes: dict[str, Cds], bed: dict) -> tuple[list[d
         if is_id is None:
             flag('IS coordinates not in the truth BED')
             continue
-        if curated_effect.lower() not in SCORED_EFFECTS:
+        if curated_effect.lower() not in CURATED_EFFECTS:
             flag(f'curated effect is "{curated_effect}"')
 
         disrupted_found, seen = False, set()
         for tag, cds in genes_inside.get((replicon, start, end), []):
             seen.add((is_id, tag))
             truth.append({**is_fields, **cds_fields(tag, cds), 'side': 'inside', 'distance_bp': 0, 'effect': 'none',
-                          'inside_is': ''})
+                          'overlaps_target': ''})
+
+        def add_flank(tag: str, cds: Cds, side: str, distance: int) -> None:
+            nonlocal disrupted_found
+            seen.add((is_id, tag))
+            effect = split_effect(start, end, cds, window)
+            disrupted_found |= effect == 'disrupted'
+            truth.append({**is_fields, **cds_fields(tag, cds), 'side': side, 'distance_bp': distance,
+                          'effect': effect, 'overlaps_target': overlapping_target(cds, bed, (replicon, start, end))})
+
         for curated_side in CURATED_SIDES:
             cell = row.get(curated_side.capitalize(), '')
             for tag, curated_partial, curated_distance in parse_cell(cell):
@@ -215,13 +245,16 @@ def build(curated: list[dict], genes: dict[str, Cds], bed: dict) -> tuple[list[d
 
                 if (is_id, tag) in seen:
                     continue  # the same CDS curated on both sides; its coordinates decide which
-                seen.add((is_id, tag))
-                effect = relation_effect(curated_effect, side, cds, distance)
-                disrupted_found |= effect == 'disrupted'
-                truth.append({**is_fields, **cds_fields(tag, cds), 'side': side, 'distance_bp': distance,
-                              'effect': effect, 'inside_is': inside_is(cds, bed, exclude=is_id)})
+                add_flank(tag, cds, side, distance)
+        # Pieces of a split gene the curator did not list, on the strand or side they skipped
+        for tag, cds in sorted(genes.items(), key=lambda tc: tc[1].start):
+            if (is_id, tag) in seen or cds.replicon != replicon or not cds.coding:
+                continue
+            side, distance = relate(start, end, is_strand, cds)
+            if side in CURATED_SIDES and split_effect(start, end, cds, window) == 'disrupted':
+                add_flank(tag, cds, side, distance)
         if curated_effect.lower() == 'disrupts' and not disrupted_found:
-            flag('curated as Disrupts, but no flanking CDS is partial, pseudo or overlapping')
+            flag('curated as Disrupts, but no CDS is split at the IS ends')
     return truth, review
 
 
@@ -239,13 +272,15 @@ def main(argv=None):
     parser.add_argument('bed', type=Path)
     parser.add_argument('-o', '--out', type=Path, default=Path('data/ec958_IS_cds_relations.tsv'))
     parser.add_argument('-r', '--review', type=Path, default=Path('data/ec958_IS_cds_relations.review.tsv'))
+    parser.add_argument('-w', '--window', type=int, default=SPLIT_WINDOW,
+                        help='bp outside the IS within which a facing partial CDS is disrupted (default: %(default)s)')
     args = parser.parse_args(argv)
 
-    truth, review = build(read_curated(args.curated), read_gff(args.gff), read_bed(args.bed))
+    truth, review = build(read_curated(args.curated), read_gff(args.gff), read_bed(args.bed), args.window)
     write_tsv(args.out, truth, TRUTH_FIELDS)
     write_tsv(args.review, review, ['is_id', 'replicon', 'is_start', 'is_end', 'reason', 'curated_side',
                                     'locus_tag', 'side', 'distance_bp', 'curated_distance', 'curated_text'])
-    effects = {e: sum(r['effect'] == e for r in truth) for e in ('disrupted', 'none', 'uncertain')}
+    effects = {e: sum(r['effect'] == e for r in truth) for e in ('disrupted', 'none')}
     print(f"{len(truth)} relations written to {args.out} ({effects}); "
           f"{len(review)} items to review in {args.review}", file=sys.stderr)
 

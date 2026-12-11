@@ -66,7 +66,7 @@ class Placement:
 def read_truth(path: Path, groups: dict[str, str], replicons: set[str] | None = None) -> list[TruthRelation]:
     """
     Reads the flank relations of the truth TSV, optionally only those on the given replicons. The effect of a flank
-    that lies inside another IS, or whose curated effect is uncertain, is not scored.
+    that overlaps another truth target is not scored.
     """
     with open(path) as handle:
         rows = [r for r in csv.DictReader(handle, delimiter='\t') if r['side'] in SIDES]
@@ -74,7 +74,7 @@ def read_truth(path: Path, groups: dict[str, str], replicons: set[str] | None = 
     for r in rows:
         if replicons is not None and r['replicon'] not in replicons:
             continue
-        scored = not r['inside_is'] and r['effect'] in ('disrupted', 'none')
+        scored = not r['overlaps_target']
         truths.append(TruthRelation(
             group=group_of(r['is_id'], groups), side=r['side'], locus_tag=r['locus_tag'], replicon=r['replicon'],
             start=int(r['cds_start']), end=int(r['cds_end']), strand=r['cds_strand'], partial=r['partial'] == 'True',
