@@ -365,8 +365,9 @@ def test_find_overlapping_claims_flags_leftover_half_of_stitched_locus():
 
 
 # Relation benchmark -------------------------------------------------------------------------------------------------
-# Scores how eris relates each IS to its flanks against the curated EC958 truth, built by
-# scripts/build_relation_truth.py. See docs/adr/0002-relation-benchmark-truth.md and tests/relation_scoring.py.
+# Scores how eris relates each IS to its flanks against the EC958 truth, built by scripts/build_relation_truth.py.
+# See docs/adr/0002-relation-benchmark-truth.md, docs/adr/0009-effect-truth-from-split-genes.md and
+# tests/relation_scoring.py.
 RELATION_TRUTH = DATA_DIR / "ec958_IS_cds_relations.tsv"
 REFERENCE = DATA_DIR / "EC958_complete_genome.fasta"
 needs_relation_data = pytest.mark.skipif(
@@ -392,25 +393,28 @@ KNOWN_RELATION_MISSES = {
         ("IS1X1", "downstream", "EC958_RS30560"): "gene",
         ("IS1X1", "upstream", "EC958_RS30140"): "gene",
         ("IS2", "downstream", "EC958_RS30340"): "gene",
-        ("IS26", "downstream", "EC958_RS25830"): "budget",
         ("IS26", "downstream", "EC958_RS26485"): "gene",
         ("IS26", "downstream", "EC958_RS29660"): "gene",
-        ("IS26", "upstream", "EC958_RS29475"): "gene",
         # The IS's own transposase piece crossing its end, 217 of its 282 bp inside, is now the nearest flank (#109)
         ("IS3411", "downstream", "EC958_RS20830"): "budget",
         ("IS3411", "upstream", "EC958_RS29355"): "gene",
         ("IS600", "downstream", "EC958_RS28175"): "gene",
         ("IS609", "downstream", "EC958_RS10865"): "gene",
         ("IS609", "upstream", "EC958_RS10860"): "gene",
+        # A split-gene piece the curated table did not list (#112); it crosses the BED end by 6 bp
+        ("IS609", "upstream", "EC958_RS27125"): "gene",
         ("IS6100", "upstream", "EC958_RS29565"): "gene",
         ("ISEc22", "downstream", "EC958_RS29550"): "gene",
         ("ISEc23", "downstream", "EC958_RS01090"): "gene",
         ("ISEc23", "downstream", "EC958_RS11750"): "gene",
         ("ISEc52", "downstream", "EC958_RS28255"): "gene",
         ("ISEc53", "downstream", "EC958_RS25065"): "gene",
+        # pEC958's IS at 37108-38748 is ISEc9 in the BED, no longer IS26_2
+        ("ISEc9", "upstream", "EC958_RS29475"): "gene",
         ("ISSen1", "downstream", "EC958_RS24890"): "gene",
         ("ISSen1", "upstream", "EC958_RS29720"): "gene",
         ("ISSen10", "downstream", "EC958_RS20820"): "gene",
+        ("ISSen10", "upstream", "EC958_RS20825"): "gene",  # split-gene piece (#112)
         ("ISSen10", "upstream", "EC958_RS20830"): "gene",
     },
     "fragmented": {
@@ -423,6 +427,7 @@ KNOWN_RELATION_MISSES = {
         ("IS600", "upstream", "EC958_RS16650"): "gene",
         ("IS609", "downstream", "EC958_RS10865"): "gene",
         ("IS609", "upstream", "EC958_RS10860"): "gene",
+        ("IS609", "upstream", "EC958_RS27125"): "gene",  # split-gene piece (#112)
         ("IS682", "upstream", "EC958_RS30005"): "gene",
         ("ISEc22", "downstream", "EC958_RS29550"): "gene",
         ("ISEc52", "downstream", "EC958_RS28255"): "gene",
@@ -430,6 +435,7 @@ KNOWN_RELATION_MISSES = {
         ("ISSen1", "downstream", "EC958_RS24890"): "gene",
         ("ISSen1", "upstream", "EC958_RS29720"): "gene",
         ("ISSen10", "downstream", "EC958_RS20820"): "gene",
+        ("ISSen10", "upstream", "EC958_RS20825"): "gene",  # split-gene piece (#112)
         ("ISSen10", "upstream", "EC958_RS20830"): "gene",
     },
 }
@@ -438,7 +444,7 @@ KNOWN_RELATION_MISSES = {
 # which covers too little of it. ISEc52 finds it as its upstream flank since adjacent IS copies are separate loci (#57).
 KNOWN_NUCLEOTIDE_MISMATCHES = {("ISEc52", "upstream", "EC958_RS24680")}
 # Floors for (precision, recall) of DISRUPTED or TRUNCATED against truth disrupted; raise them as eris improves
-MIN_DISRUPTED = {"complete": (0.17, 0.42), "fragmented": (0.05, 0.05)}
+MIN_DISRUPTED = {"complete": (0.47, 0.48), "fragmented": (0.40, 0.48)}
 
 
 class GeneSequences:

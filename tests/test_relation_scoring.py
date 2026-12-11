@@ -73,7 +73,7 @@ def test_flank_of_another_isoform_group_does_not_count_even_in_the_same_family(t
     # ISSen10 and IS629 are both IS3: per family, an IS629 locus's flank was credited to ISSen10 (#42)
     row = {"is_id": "ISSen10_1", "replicon": "chr", "side": "upstream", "locus_tag": "T1", "cds_start": "1000",
            "cds_end": "2000", "cds_strand": "+", "partial": "False", "pseudo": "False", "distance_bp": "90",
-           "effect": "none", "inside_is": ""}
+           "effect": "none", "overlaps_target": ""}
     (tmp_path / "truth.tsv").write_text("\t".join(row) + "\n" + "\t".join(row.values()) + "\n")
     loci = [locus("IS629", up=[relation("g1", Context.UPSTREAM)])]
     place = placed(g1=(1000, 2000))
