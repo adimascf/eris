@@ -182,11 +182,11 @@ def cds_fields(tag: str, cds: Cds) -> dict:
 def build(curated: list[dict], genes: dict[str, Cds], bed: dict,
           window: int = SPLIT_WINDOW) -> tuple[list[dict], list[dict]]:
     truth, review = [], []
+    by_start = sorted(genes.items(), key=lambda tc: tc[1].start)
     genes_inside = {}
     for (replicon, start, end) in bed:
-        genes_inside[(replicon, start, end)] = sorted(
-            ((tag, cds) for tag, cds in genes.items()
-             if cds.replicon == replicon and cds.start >= start and cds.end <= end), key=lambda tc: tc[1].start)
+        genes_inside[(replicon, start, end)] = [
+            (tag, cds) for tag, cds in by_start if cds.replicon == replicon and cds.start >= start and cds.end <= end]
     for row in curated:
         replicon, start, end = strip_refseq(row['Chr']), int(row['Start']), int(row['End'])
         is_id, is_strand = bed.get((replicon, start, end), (None, None))
@@ -247,7 +247,7 @@ def build(curated: list[dict], genes: dict[str, Cds], bed: dict,
                     continue  # the same CDS curated on both sides; its coordinates decide which
                 add_flank(tag, cds, side, distance)
         # Pieces of a split gene the curator did not list, on the strand or side they skipped
-        for tag, cds in sorted(genes.items(), key=lambda tc: tc[1].start):
+        for tag, cds in by_start:
             if (is_id, tag) in seen or cds.replicon != replicon or not cds.coding:
                 continue
             side, distance = relate(start, end, is_strand, cds)
