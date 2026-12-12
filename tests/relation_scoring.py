@@ -21,6 +21,7 @@ from Bio import SeqIO
 from Bio.Seq import reverse_complement
 
 from eris.constants import Context, Effect
+from eris.io import gene_id
 from eris.pipeline import FeatureRelation
 
 SIDES = ('upstream', 'downstream')
@@ -323,6 +324,12 @@ def matching_flanks(truth: TruthRelation, flanks: list[Flank], place: Callable[[
     return [f for f in flanks if f.group == truth.group and any(matches(p, truth) for p in place(f.relation.feature.id))]
 
 
+def nearest_on_side(truth: TruthRelation, matching: list[Flank]) -> FeatureRelation | None:
+    """The nearest of a truth relation's matching flanks on its side, the one whose effect is scored; None if none."""
+    on_side = [f.relation for f in matching if f.side == truth.side]
+    return min(on_side, key=lambda r: (r.topological_dist, r.distance_bp), default=None)
+
+
 def _faces_left(side: str, c: ISCopy) -> bool:
     """Whether the flanks on `side` of a copy lie to its left on the reference."""
     return (side == 'upstream') == (c.strand == '+')
@@ -440,8 +447,7 @@ def score_relations(truths: list[TruthRelation], loci: list, groups: dict[str, s
         matching = matching_flanks(t, flanks, place)
         if matching:
             score.found_any_side.add(t.key)
-        on_side = [f.relation for f in matching if f.side == t.side]
-        nearest = min(on_side, key=lambda r: (r.topological_dist, r.distance_bp), default=None)
+        nearest = nearest_on_side(t, matching)
         if t.effect == 'disrupted':
             score.effect.truth_disrupted += 1
             if nearest and nearest.effect & DISRUPTING:
@@ -469,6 +475,36 @@ def score_relations(truths: list[TruthRelation], loci: list, groups: dict[str, s
         score.budget_misses = {t.key for t in truths if t.key in score.misses
                                and any(f.side == t.side for f in matching_flanks(t, reach_flanks, place))}
     return score
+
+
+IS_CONTEXT = 1000  # bp of contig either side of an IS segment, so its placement tells identical copies apart
+
+
+def is_cover(genome, placer, groups):
+    """Places a locus's IS segments of its first target's group on the reference, each with the contig around it."""
+
+    def cover(locus):
+        group = group_of(locus.targets[0].id, groups)
+        placements = []
+        for target in (t for t in locus.targets if group_of(t.id, groups) == group):
+            for seg in target.segments:
+                contig = genome[seg.contig]
+                start, end = max(0, seg.start - IS_CONTEXT), min(len(contig), seg.end + IS_CONTEXT)
+                placements += placer.place_part(bytes(contig[start:end]), seg.start - start, seg.end - start)
+        return placements
+
+    return cover
+
+
+class GeneSequences:
+    """Collects the coding sequence of every eris gene call, as the _cds.fna output would hold them."""
+
+    def __init__(self):
+        self.by_id = {}
+
+    def write_global_genes(self, contig_id, sequence, genes):
+        for g in genes:
+            self.by_id[gene_id(contig_id, g)] = g.sequence()
 
 
 def headline(score: RelationScore) -> list[str]:

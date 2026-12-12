@@ -3,13 +3,13 @@ from types import SimpleNamespace
 from pathlib import Path
 
 from eris.cli import describe_input
-from eris.io import GenomeAssembly, TargetDatabase, gene_id
+from eris.io import GenomeAssembly, TargetDatabase
 from eris.pipeline import Pipeline
 from eris.constants import FeatureType
 from eris.copy_number import CopyNumber
 from isoforms import read_isoform_groups
-from relation_scoring import (GenePlacer, assignment_report, group_of, read_is_copies, read_truth, report,
-                              score_assignment, score_relations, tier_table)
+from relation_scoring import (GenePlacer, GeneSequences, assignment_report, is_cover, read_is_copies, read_truth,
+                              report, score_assignment, score_relations, tier_table)
 
 DATA_DIR = Path("data")
 
@@ -447,36 +447,6 @@ KNOWN_RELATION_MISSES = {
 KNOWN_NUCLEOTIDE_MISMATCHES = {("ISEc52", "upstream", "EC958_RS24680")}
 # Floors for (precision, recall) of DISRUPTED or TRUNCATED against truth disrupted; raise them as eris improves
 MIN_DISRUPTED = {"complete": (0.47, 0.48), "fragmented": (0.40, 0.48)}
-
-
-IS_CONTEXT = 1000  # bp of contig either side of an IS segment, so its placement tells identical copies apart
-
-
-def is_cover(genome, placer, groups):
-    """Places a locus's IS segments of its first target's group on the reference, each with the contig around it."""
-
-    def cover(locus):
-        group = group_of(locus.targets[0].id, groups)
-        placements = []
-        for target in (t for t in locus.targets if group_of(t.id, groups) == group):
-            for seg in target.segments:
-                contig = genome[seg.contig]
-                start, end = max(0, seg.start - IS_CONTEXT), min(len(contig), seg.end + IS_CONTEXT)
-                placements += placer.place_part(bytes(contig[start:end]), seg.start - start, seg.end - start)
-        return placements
-
-    return cover
-
-
-class GeneSequences:
-    """Collects the coding sequence of every eris gene call, as the _cds.fna output would hold them."""
-
-    def __init__(self):
-        self.by_id = {}
-
-    def write_global_genes(self, contig_id, sequence, genes):
-        for g in genes:
-            self.by_id[gene_id(contig_id, g)] = g.sequence()
 
 
 def assert_unchanged(found, known, table: str):
