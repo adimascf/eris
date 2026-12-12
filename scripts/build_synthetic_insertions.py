@@ -177,6 +177,13 @@ class Liftover:
         """Where the reference base at `coord` sits in the synthetic genome."""
         return coord + sum(i.added_length for i in self._insertions if i.point + i.target.tsd <= coord)
 
+    def end(self, coord: int) -> int:
+        """
+        Where a half-open end lands. An end follows the last base it covers, not the base it points at: a gene whose
+        last base sits just before an insertion ends where the insertion starts, and must not be carried past the IS.
+        """
+        return self(coord - 1) + 1
+
     def span(self, insertion: Insertion) -> tuple[int, int]:
         """The IS's own bases in the synthetic genome, without the target site copies either side of it."""
         start = self(insertion.point + insertion.target.tsd) - insertion.added_length
@@ -344,14 +351,14 @@ def build_truth(insertions: Iterable[Insertion], genes: dict[str, Cds], lift: Li
             if tag in ins.hosts:
                 left, right = ('5prime', '3prime') if cds.strand == '+' else ('3prime', '5prime')
                 for name, piece in ((left, _piece(cds, lift(cds.start), is_start, replicon)),
-                                    (right, _piece(cds, is_end, lift(cds.end), replicon))):
+                                    (right, _piece(cds, is_end, lift.end(cds.end), replicon))):
                     side, distance = relate(is_start, is_end, ins.strand, piece)
                     rows.append({**fields, **cds_fields(tag, piece), 'side': side, 'distance_bp': distance,
                                  'effect': 'disrupted', 'piece': name})
                 continue
             if not cds.coding:
                 continue  # eris reports gene calls, so a tRNA or rRNA gene is never one of its flanks
-            moved = Cds(replicon, lift(cds.start), lift(cds.end), cds.strand, cds.partial, cds.pseudo, cds.gene,
+            moved = Cds(replicon, lift(cds.start), lift.end(cds.end), cds.strand, cds.partial, cds.pseudo, cds.gene,
                         cds.product)
             side, distance = relate(is_start, is_end, ins.strand, moved)
             if side in on_side and distance <= max_flank_distance:

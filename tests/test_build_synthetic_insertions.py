@@ -425,3 +425,19 @@ def test_the_same_seed_writes_byte_identical_outputs(tmp_path):
     assert written == ["synth.fasta", "synth_effect_truth.tsv", "synth_insertions.bed", "synth_manifest.tsv"]
     for name in written:
         assert (tmp_path / "first" / name).read_bytes() == (tmp_path / "second" / name).read_bytes()
+
+
+def test_a_gene_ending_where_an_insertion_begins_keeps_its_end_before_the_is():
+    """Its last base lies before the insertion, so the gene must not be carried across the IS (a half-open end)."""
+    ins = insertion(point=2000, tsd=0, length=100, kind="convergent_pair")
+    lift = synth.Liftover([ins])
+
+    assert lift.end(2000) == 2000 == lift.span(ins)[0]
+
+
+def test_a_flank_that_stops_at_the_insertion_point_is_not_dragged_over_the_is():
+    convergent = genes(gene("g1", 1000, 2000, "+"), gene("g2", 2020, 3000, "-"))
+    rows = one_insertion_truth(2000, convergent, tsd=0, kind="convergent_pair")
+
+    assert [(r["locus_tag"], r["cds_end"], r["distance_bp"], r["effect"]) for r in rows] == [
+        ("g1", 2000, 0, "none"), ("g2", 3100, 20, "none")]
