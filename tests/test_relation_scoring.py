@@ -5,8 +5,8 @@ from Bio.Seq import reverse_complement
 
 from eris.constants import Context, Effect
 from isoforms import read_isoform_groups
-from relation_scoring import (GenePlacer, ISCopy, Placement, TruthRelation, expected_relations, read_is_copies,
-                              read_truth, score_assignment, score_relations)
+from relation_scoring import (EFFECT_CAUSES, GenePlacer, ISCopy, Placement, TruthRelation, expected_relations,
+                              read_is_copies, read_truth, score_assignment, score_relations)
 
 GROUPS = {"ISA": "grpA", "ISB": "grpB"}
 
@@ -22,10 +22,12 @@ def locus(name, passengers=(), up=(), down=(), id_=None):
 
 
 def truth(side, tag, start, end, group="grpA", strand="+", distance=10, effect="none", partial=False,
-          scored=True):
+          scored=True, is_copy=None):
+    """A truth relation of an IS copy, by default the one at 2000-5000 on +."""
     return TruthRelation(group=group, side=side, locus_tag=tag, replicon="chr", start=start, end=end,
                          strand=strand, partial=partial, pseudo=False, distance_bp=distance,
-                         effect=effect if scored else None)
+                         effect=effect if scored else None,
+                         is_copy=is_copy or ISCopy(f"IS_{group}", group, "chr", 2000, 5000, "+"))
 
 
 def placed(**genes):
@@ -71,7 +73,8 @@ def test_flank_of_another_group_does_not_count():
 
 def test_flank_of_another_isoform_group_does_not_count_even_in_the_same_family(tmp_path):
     # ISSen10 and IS629 are both IS3: per family, an IS629 locus's flank was credited to ISSen10 (#42)
-    row = {"is_id": "ISSen10_1", "replicon": "chr", "side": "upstream", "locus_tag": "T1", "cds_start": "1000",
+    row = {"is_id": "ISSen10_1", "replicon": "chr", "is_start": "2000", "is_end": "3000", "is_strand": "+",
+           "side": "upstream", "locus_tag": "T1", "cds_start": "1000",
            "cds_end": "2000", "cds_strand": "+", "partial": "False", "pseudo": "False", "distance_bp": "90",
            "effect": "none", "overlaps_target": ""}
     (tmp_path / "truth.tsv").write_text("\t".join(row) + "\n" + "\t".join(row.values()) + "\n")
@@ -132,8 +135,99 @@ def test_disrupted_or_truncated_scores_against_truth_disrupted():
     score = score_relations(truths, loci, GROUPS, place)
 
     # g1 and g2 are right, g5 is a false call, g3 is missed; g4's effect is not scored
-    assert (score.disrupted_precision, score.disrupted_recall) == (2 / 3, 2 / 3)
+    effect = score.effect
+    assert (effect.precision, effect.recall, effect.f1) == (2 / 3, 2 / 3, 2 / 3)
+    # g6 matches no truth relation and crosses no IS end, so its truth is none
+    cells = effect.true_positives, effect.false_positives, effect.false_negatives, effect.true_negatives
+    assert cells == (2, 1, 1, 1)
+    assert (effect.truncated, effect.unscored) == (1, 1)
     assert score.upregulated == [("grpA", "downstream", "g6")]
+
+
+def test_a_disrupted_call_on_a_flank_past_the_first_counts_against_eris():
+    truths = [truth("upstream", "T1", 1000, 1900)]
+    # g1 is the first flank of its branch; g2 lies further along it and matches no truth relation
+    loci = [locus("ISA", up=[relation("g1", Context.UPSTREAM, 100),
+                             relation("g2", Context.UPSTREAM, 2000, effect=Effect.DISRUPTED)])]
+    score = score_relations(truths, loci, GROUPS, placed(g1=(1000, 1900), g2=(100, 900)))
+
+    assert (score.effect.false_positives, score.effect.true_negatives) == (1, 1)
+    assert score.effect.errors == [("FP", ("grpA", "upstream", "g2"), "rule")]
+
+
+def test_flanks_whose_truth_effect_is_unknown_stay_out():
+    truths = [truth("upstream", "T1", 1000, 2050, scored=False)]  # overlaps another target
+    loci = [locus("ISA", up=[relation("g1", Context.UPSTREAM, effect=Effect.DISRUPTED),
+                             relation("unplaced", Context.UPSTREAM, effect=Effect.DISRUPTED)],
+                  passengers=[relation("g2", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)])]
+    # g2 matches no truth relation, but it crosses the BED's IS end, so its truth effect is unknown
+    score = score_relations(truths, loci, GROUPS, placed(g1=(1000, 2050), g2=(4950, 6000)))
+
+    assert score.effect.unscored == 3
+    assert score.effect.false_positives == 0
+
+
+def test_an_is_copy_with_no_truth_relation_still_leaves_its_genes_unscored():
+    truths = [truth("upstream", "T1", 1000, 1900)]
+    loci = [locus("ISA", down=[relation("g1", Context.DOWNSTREAM, 900, effect=Effect.DISRUPTED)])]
+    # g1 runs into a second copy, at 7000-8000, that the truth lists no flank for
+    place = placed(g1=(5900, 7050))
+    bed = [ISCopy("ISA_1", "grpA", "chr", 2000, 5000, "+"), ISCopy("ISA_2", "grpA", "chr", 7000, 8000, "+")]
+
+    assert score_relations(truths, loci, GROUPS, place).effect.false_positives == 1
+    assert score_relations(truths, loci, GROUPS, place, copies=bed).effect.unscored == 1
+
+
+def test_a_missed_disruption_with_no_eris_gene_on_its_cds_is_no_gene():
+    truths = [truth("downstream", "T1", 4950, 6000, effect="disrupted"),
+              truth("upstream", "T2", 1000, 2030, effect="disrupted")]
+    # g2 is called but not reported, so T2 is not put down to gene calling
+    score = score_relations(truths, [locus("ISA")], GROUPS, placed(g2=(1000, 2030)), genes=["g2"])
+
+    assert sorted(score.effect.errors) == [("FN", ("grpA", "downstream", "T1"), "no-gene"),
+                                           ("FN", ("grpA", "upstream", "T2"), "rule")]
+
+
+def test_an_is_end_that_differs_from_the_bed_is_is_end():
+    reversed_copy = ISCopy("ISB_1", "grpB", "chr", 12000, 15000, "-")
+    truths = [truth("downstream", "T1", 4950, 6000, effect="disrupted"),  # crosses the BED end at 5000
+              truth("downstream", "T2", 10000, 11950, group="grpB", is_copy=reversed_copy)]  # 50 bp short of it
+    # eris's ISA ends 100 bp before the BED's, so it misses T1; its ISB on - ends 119 bp past the BED's, at 11881
+    loci = [locus("ISA", down=[relation("g1", Context.DOWNSTREAM, 50)]),
+            locus("ISB", passengers=[relation("g2", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)])]
+    eris_is = {"locus_ISA": [Placement("chr", 2000, 4900, "+", 1.0)],
+               "locus_ISB": [Placement("chr", 11881, 15000, "-", 1.0)]}
+    score = score_relations(truths, loci, GROUPS, placed(g1=(4950, 6000), g2=(10000, 11950)),
+                            cover=lambda lc: eris_is[lc.id])
+
+    assert sorted(score.effect.errors) == [("FN", ("grpA", "downstream", "T1"), "is-end"),
+                                           ("FP", ("grpB", "downstream", "g2"), "is-end")]
+
+
+def test_a_gene_end_that_differs_from_refseq_is_gene_model():
+    truths = [truth("downstream", "T1", 4950, 6000, effect="disrupted"),
+              truth("upstream", "T2", 1000, 1980, group="grpB")]
+    # pyfgs starts g1 past the IS end, and runs g2 on into the IS; eris's IS ends match the BED's, though only g1's
+    # locus is placed: gene-model is told without eris's IS end
+    loci = [locus("ISA", down=[relation("g1", Context.DOWNSTREAM, 20)]),
+            locus("ISB", passengers=[relation("g2", Context.OVERLAPPING_START, effect=Effect.DISRUPTED)])]
+    score = score_relations(truths, loci, GROUPS, placed(g1=(5020, 6000), g2=(1000, 2030)),
+                            cover=lambda lc: [Placement("chr", 2000, 5000, "+", 1.0)] if lc.id == "locus_ISA" else [])
+
+    assert sorted(score.effect.errors) == [("FN", ("grpA", "downstream", "T1"), "gene-model"),
+                                           ("FP", ("grpB", "upstream", "g2"), "gene-model")]
+
+
+def test_an_error_with_matching_ends_and_genes_is_the_rule():
+    # A split-gene piece 30 bp past the IS: the ends agree, but eris's rule does not call it
+    truths = [truth("downstream", "T1", 5030, 6000, effect="disrupted", partial=True)]
+    loci = [locus("ISA", down=[relation("g1", Context.DOWNSTREAM, 30)])]
+    score = score_relations(truths, loci, GROUPS, placed(g1=(5030, 6000)),
+                            cover=lambda lc: [Placement("chr", 2000, 5000, "+", 1.0)])
+
+    assert score.effect.errors == [("FN", ("grpA", "downstream", "T1"), "rule")]
+    assert score.effect.causes() == {"FP": dict.fromkeys(EFFECT_CAUSES, 0),
+                                     "FN": {"no-gene": 0, "is-end": 0, "gene-model": 0, "rule": 1}}
 
 
 def test_misses_found_with_a_larger_hops_budget_are_told_apart():
