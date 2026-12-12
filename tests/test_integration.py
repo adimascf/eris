@@ -370,8 +370,10 @@ def test_find_overlapping_claims_flags_leftover_half_of_stitched_locus():
 # tests/relation_scoring.py.
 RELATION_TRUTH = DATA_DIR / "ec958_IS_cds_relations.tsv"
 REFERENCE = DATA_DIR / "EC958_complete_genome.fasta"
+RELATION_IS_COPIES = DATA_DIR / "complete_ec958_IS.reanotated.sorted.bed"  # a flank on any of them has no known effect
 needs_relation_data = pytest.mark.skipif(
-    not all(f.exists() for f in (DATA_DIR / "IS.mmi", RELATION_TRUTH, REFERENCE, DATA_DIR / "contigs_shovill_simulated.gfa")),
+    not all(f.exists() for f in (DATA_DIR / "IS.mmi", RELATION_TRUTH, REFERENCE, RELATION_IS_COPIES,
+                                 DATA_DIR / "contigs_shovill_simulated.gfa")),
     reason=f"relation benchmark data not found in {DATA_DIR}/",
 )
 RELATION_BENCHMARKS = {
@@ -447,6 +449,25 @@ KNOWN_NUCLEOTIDE_MISMATCHES = {("ISEc52", "upstream", "EC958_RS24680")}
 MIN_DISRUPTED = {"complete": (0.47, 0.48), "fragmented": (0.40, 0.48)}
 
 
+IS_CONTEXT = 1000  # bp of contig either side of an IS segment, so its placement tells identical copies apart
+
+
+def is_cover(genome, placer, groups):
+    """Places a locus's IS segments of its first target's group on the reference, each with the contig around it."""
+
+    def cover(locus):
+        group = group_of(locus.targets[0].id, groups)
+        placements = []
+        for target in (t for t in locus.targets if group_of(t.id, groups) == group):
+            for seg in target.segments:
+                contig = genome[seg.contig]
+                start, end = max(0, seg.start - IS_CONTEXT), min(len(contig), seg.end + IS_CONTEXT)
+                placements += placer.place_part(bytes(contig[start:end]), seg.start - start, seg.end - start)
+        return placements
+
+    return cover
+
+
 class GeneSequences:
     """Collects the coding sequence of every eris gene call, as the _cds.fna output would hold them."""
 
@@ -498,10 +519,12 @@ def run_eris_with_genes(genome_file: str, target_db, placer, mode: str = 'collap
 @pytest.fixture(scope="module", params=RELATION_BENCHMARKS)
 def relation_benchmark(request, target_db, families, isoform_groups, placer):
     genome_file, replicons = RELATION_BENCHMARKS[request.param]
-    _, runs, _, place = run_eris_with_genes(genome_file, target_db, placer)
+    genome, runs, genes, place = run_eris_with_genes(genome_file, target_db, placer)
 
     truths = read_truth(RELATION_TRUTH, isoform_groups, replicons)
-    score = score_relations(truths, runs[RELATION_HOPS], isoform_groups, place, reach_loci=runs[REACH_HOPS])
+    score = score_relations(truths, runs[RELATION_HOPS], isoform_groups, place, reach_loci=runs[REACH_HOPS],
+                            genes=genes.by_id, cover=is_cover(genome, placer, isoform_groups),
+                            copies=read_is_copies(RELATION_IS_COPIES, isoform_groups, replicons))
     by_family = score_relations(read_truth(RELATION_TRUTH, families, replicons), runs[RELATION_HOPS], families, place)
     print(f"\n{request.param}:\n{report(score, by_family)}")
     return request.param, score
@@ -519,8 +542,8 @@ def test_relation_misses_do_not_change(relation_benchmark):
 def test_disrupted_calls_meet_thresholds(relation_benchmark):
     name, score = relation_benchmark
     min_precision, min_recall = MIN_DISRUPTED[name]
-    assert score.disrupted_precision >= min_precision
-    assert score.disrupted_recall >= min_recall
+    assert score.effect.precision >= min_precision
+    assert score.effect.recall >= min_recall
 
 
 @pytest.mark.slow
@@ -541,8 +564,6 @@ ASSIGNMENT_BENCHMARKS = {
     "fragmented": ("contigs_shovill_simulated.gfa", "ec958_IS.reannotated.sorted.bed", {"HG941718.1"}),
     "real": ("contigs_shovill_realfastq.gfa", "complete_ec958_IS.reanotated.sorted.bed", None),
 }
-IS_CONTEXT = 1000  # bp of contig either side of an IS segment, so its placement tells identical copies apart
-
 # Every assignment error per (assembly, resolution mode), as {((isoform group, side, eris gene), cause)}, scored with
 # the own_copy universe (ADR 0005). A new error fails, and so does a fixed one or one whose cause changes, until this
 # table is updated. On the complete genome every error is eris's: IS609_1 read on the wrong strand (FP/FN_side);
@@ -769,16 +790,7 @@ def assignment_benchmark(request, target_db, isoform_groups, placer):
         pytest.skip(f"assignment benchmark data not found: {missing}")
     genome, runs, genes, place = run_eris_with_genes(genome_file, target_db, placer, mode)
 
-    def cover(locus):
-        group = group_of(locus.targets[0].id, isoform_groups)
-        placements = []
-        for target in (t for t in locus.targets if group_of(t.id, isoform_groups) == group):
-            for seg in target.segments:
-                contig = genome[seg.contig]
-                start, end = max(0, seg.start - IS_CONTEXT), min(len(contig), seg.end + IS_CONTEXT)
-                placements += placer.place_part(bytes(contig[start:end]), seg.start - start, seg.end - start)
-        return placements
-
+    cover = is_cover(genome, placer, isoform_groups)
     copies = read_is_copies(DATA_DIR / bed, isoform_groups, replicons)
     args = (copies, genes.by_id, runs[RELATION_HOPS], isoform_groups, place, cover)
     kwargs = dict(reach_loci=runs[REACH_HOPS], lengths=placer.lengths)
