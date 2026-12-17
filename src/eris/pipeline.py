@@ -97,7 +97,7 @@ class FeatureRelation:
         distance_bp: Physical distance in base pairs.
         topological_dist: Distance in graph hops.
         orientation: Relative orientation (SAME or OPPOSITE).
-        effect: Combined Effect flags (e.g. DISRUPTED).
+        effect: The Effect of the insertion on the feature (NONE or DISRUPTED).
     """
     feature: GenomicFeature
     spatial: Context

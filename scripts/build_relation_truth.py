@@ -18,10 +18,10 @@ when the CDS is a piece of a gene the IS split: it crosses an end of the IS, or 
 (60 bp) outside the IS, and its open end faces the IS. Every other flank is `none`, including a partial CDS whose open
 end faces away (something else cut it) and a pseudo CDS that is complete at both ends. Split-gene pieces the curated
 table does not list, on either side and either strand, are added. The curator's per-IS effect is kept in
-`curated_effect` for reference; upregulation is not scored (docs/adr/0002). A flank that overlaps another truth target
-(adjacent IS pairs such as IS30/ISSd1) is kept, with that target in `overlaps_target`, so the benchmark can leave its
-effect unscored: its overlap comes from the target boundaries, not from an insertion. Targets are matched by
-coordinates only, never by product name.
+`curated_effect` for reference; its "Upregulates" is not an eris effect (eris calls none or disrupted). A flank that
+overlaps another truth target (adjacent IS pairs such as IS30/ISSd1) is kept, with that target in `overlaps_target`, so
+the benchmark can leave its effect unscored: its overlap comes from the target boundaries, not from an insertion.
+Targets are matched by coordinates only, never by product name.
 
 Usage:
     uv run python scripts/build_relation_truth.py CURATED GFF BED [-o OUT] [-r REVIEW] [-w WINDOW]

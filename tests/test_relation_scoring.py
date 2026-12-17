@@ -130,7 +130,7 @@ def test_disrupted_scores_against_truth_disrupted():
             locus("ISB", up=[relation("g3", Context.UPSTREAM, 10)],
                   passengers=[relation("g4", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)]),
             locus("ISA", up=[relation("g5", Context.UPSTREAM, 0, effect=Effect.DISRUPTED)],
-                  down=[relation("g6", Context.DOWNSTREAM, 40, effect=Effect.UPREGULATED)])]
+                  down=[relation("g6", Context.DOWNSTREAM, 40)])]
     place = placed(g1=(1000, 2000), g2=(5000, 6000), g3=(9000, 9500), g4=(12000, 13000), g5=(20000, 21000),
                    g6=(30000, 31000))
     score = score_relations(truths, loci, GROUPS, place)
@@ -142,7 +142,6 @@ def test_disrupted_scores_against_truth_disrupted():
     cells = effect.true_positives, effect.false_positives, effect.false_negatives, effect.true_negatives
     assert cells == (2, 1, 1, 1)
     assert effect.unscored == 1
-    assert score.upregulated == [("grpA", "downstream", "g6")]
 
 
 def test_a_disrupted_call_on_a_flank_past_the_first_counts_against_eris():
