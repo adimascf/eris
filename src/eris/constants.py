@@ -28,7 +28,6 @@ class Effect(Flag):
     """
     NONE = auto()
     UPREGULATED = auto()
-    TRUNCATED = auto()
     DISRUPTED = auto()
 
 

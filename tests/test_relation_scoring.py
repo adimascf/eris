@@ -119,14 +119,14 @@ def test_distance_band_agreement_on_found_relations():
     assert (score.median_distance_error, score.max_distance_error) == (20, 20)
 
 
-def test_disrupted_or_truncated_scores_against_truth_disrupted():
+def test_disrupted_scores_against_truth_disrupted():
     truths = [truth("upstream", "T1", 1000, 2000, effect="disrupted"),
               truth("downstream", "T2", 5000, 6000, effect="disrupted"),
               truth("upstream", "T3", 9000, 9500, group="grpB", effect="disrupted"),
               truth("downstream", "T4", 12000, 13000, group="grpB", scored=False),  # inside another IS
               truth("upstream", "T5", 20000, 21000)]
     loci = [locus("ISA", passengers=[relation("g1", Context.OVERLAPPING_START, effect=Effect.DISRUPTED)],
-                  down=[relation("g2", Context.DOWNSTREAM, 3, effect=Effect.TRUNCATED)]),
+                  down=[relation("g2", Context.DOWNSTREAM, 3, effect=Effect.DISRUPTED)]),
             locus("ISB", up=[relation("g3", Context.UPSTREAM, 10)],
                   passengers=[relation("g4", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)]),
             locus("ISA", up=[relation("g5", Context.UPSTREAM, 0, effect=Effect.DISRUPTED)],
@@ -141,7 +141,7 @@ def test_disrupted_or_truncated_scores_against_truth_disrupted():
     # g6 matches no truth relation and crosses no IS end, so its truth is none
     cells = effect.true_positives, effect.false_positives, effect.false_negatives, effect.true_negatives
     assert cells == (2, 1, 1, 1)
-    assert (effect.truncated, effect.unscored) == (1, 1)
+    assert effect.unscored == 1
     assert score.upregulated == [("grpA", "downstream", "g6")]
 
 

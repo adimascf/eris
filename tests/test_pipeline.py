@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 import pytest
 import numpy as np
 from Bio.Seq import Seq
@@ -76,8 +74,7 @@ def test_two_abutting_copies_of_different_iss_are_two_loci_each_with_its_own_str
                                        np.array([Strand.FORWARD] * len(genes), dtype=np.int8))}
     features = {"ctgA": [GenomicFeature(f"g{s}", FeatureType.CDS, [LocationSegment("ctgA", s, e, Strand.FORWARD)])
                          for s, e in genes]}
-    no_indels = {"ctgA": [SimpleNamespace(insertions=[], deletions=[]) for _ in genes]}
-    builder = _builder({"ctgA": 5000}, intervals=intervals, flank_budget=1, features=features, genes=no_indels)
+    builder = _builder({"ctgA": 5000}, intervals=intervals, flank_budget=1, features=features)
     alignments = {"ctgA": _batch([("ISEc9", 1000, 0, 1000, "ctgA", 5000, 1000, 2000, 1000, 1000),
                                   ("IS5", 1202, 0, 1202, "ctgA", 5000, 1998, 3200, 1202, 1202)],
                                  strands=[Strand.FORWARD, Strand.REVERSE])}
@@ -260,9 +257,8 @@ def _flank_builder(lengths, edges, gene_spans, mode='variant', **builder_args):
                  for c, genes in named.items()}
     features = {c: [GenomicFeature(name, FeatureType.CDS, [LocationSegment(c, s, e, Strand.FORWARD)])
                     for name, s, e in genes] for c, genes in named.items()}
-    no_indels = {c: [SimpleNamespace(insertions=[], deletions=[]) for _ in genes] for c, genes in named.items()}
     return _builder(lengths, edges, mode=mode, intervals=intervals, flank_budget=1, features=features,
-                    genes=no_indels, **builder_args)
+                    **builder_args)
 
 
 def _relation_summary(relations):
@@ -300,20 +296,6 @@ def test_a_flank_across_a_link_is_measured_from_where_the_target_ends_when_its_a
     [locus] = builder.assemble(alignments)
 
     assert [f.distance_bp for f in getattr(locus, f"{side}_flanks")] == [205]
-
-
-def test_a_gene_across_a_link_is_not_truncated_by_a_frameshift_at_the_is_coordinates_on_its_own_contig():
-    # ctgB's gene has a frameshift at 805, which is near the IS start, 800, but on ctgA, not ctgB
-    builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
-                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=100)],
-                             {"ctgB": (300, 900)})
-    builder.genes["ctgB"] = [SimpleNamespace(insertions=[805], deletions=[],
-                                             mutations=lambda seq: [SimpleNamespace(pos=805)])]
-    alignments = {"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 1000, 800, 1000, 200, 200)])}
-
-    [locus] = builder.assemble(alignments)
-
-    assert _relation_summary(locus.downstream_flanks) == [("gene_ctgB", "DOWNSTREAM", 200, "NONE")]
 
 
 @pytest.mark.parametrize("strand, gene, context", [
@@ -511,23 +493,6 @@ def test_only_the_outer_ends_of_a_stitched_target_are_target_ends_for_its_passen
         ("gene_ctgA_1", outer_a, 0, "DISRUPTED"), ("gene_ctgB_2", outer_b, 0, "DISRUPTED")]
 
 
-def test_a_frameshift_at_the_junction_between_pieces_of_a_stitched_target_does_not_truncate_its_passenger():
-    # gene_ctgA's frameshift at 997 is 1 bp from where ctgA's piece stops, but the IS runs on into ctgB there
-    builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
-                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
-                             {"ctgA": (900, 1000)})
-    builder.genes["ctgA"] = [SimpleNamespace(insertions=[997], deletions=[],
-                                             mutations=lambda seq: [SimpleNamespace(pos=997)])]
-    alignments = {
-        "ctgA": _batch([("IS1", 1000, 0, 498, "ctgA", 1000, 500, 998, 498, 498)]),
-        "ctgB": _batch([("IS1", 1000, 498, 1000, "ctgB", 1000, 2, 504, 502, 502)]),
-    }
-
-    [locus] = builder.assemble(alignments, min_coverage=0.30, min_identity=0.0)
-
-    assert _relation_summary(locus.passengers) == [("gene_ctgA", "INSIDE", 0, "NONE")]
-
-
 # --overlap-gene-fraction: a crossing gene mostly inside the target is the target's own gene (#102) --------------------
 _LOCAL_IS = ("IS1", 200, 0, 200, "ctgA", 10000, 400, 600, 200, 200)  # the IS from 400 to 600
 
@@ -624,20 +589,16 @@ def test_a_passenger_at_a_stitched_targets_outer_end_is_measured_against_where_i
     assert _relation_summary(locus.passengers) == [(f"gene_{gene[0]}", "INSIDE", 0, "NONE")]
 
 
-# Truncation, orientation and the duplicate crossing gene, through the whole builder (#108) ---------------------------
+# Orientation and the duplicate crossing gene, through the whole builder (#108) ----------------------------------------
 def _gene_builder(lengths, edges, genes, flank_budget=1, **builder_args):
     """
-    genes: contig -> [(start, end, strand, frameshifts)] in start order, named gene_<contig>_<n> from 1. A gene's
-    frameshifts are the positions pyfgs would give its mutations.
+    genes: contig -> [(start, end, strand)] in start order, named gene_<contig>_<n> from 1.
     """
     intervals = {c: IntervalBatch(np.array([g[0] for g in gs]), np.array([g[1] for g in gs]),
                                   np.array([g[2] for g in gs], dtype=np.int8)) for c, gs in genes.items()}
     features = {c: [GenomicFeature(f"gene_{c}_{n}", FeatureType.CDS, [LocationSegment(c, s, e, strand)])
-                    for n, (s, e, strand, _) in enumerate(gs, 1)] for c, gs in genes.items()}
-    pyfgs = {c: [SimpleNamespace(insertions=list(shifts), deletions=[],
-                                 mutations=lambda seq, shifts=shifts: [SimpleNamespace(pos=p) for p in shifts])
-                 for *_, shifts in gs] for c, gs in genes.items()}
-    return _builder(lengths, edges, intervals=intervals, flank_budget=flank_budget, features=features, genes=pyfgs,
+                    for n, (s, e, strand) in enumerate(gs, 1)] for c, gs in genes.items()}
+    return _builder(lengths, edges, intervals=intervals, flank_budget=flank_budget, features=features,
                     **builder_args)
 
 
@@ -647,30 +608,13 @@ def _full_summary(relations):
 
 
 @pytest.mark.parametrize("strand", [Strand.FORWARD, Strand.REVERSE])
-def test_a_frameshift_within_5_bp_of_a_target_end_truncates_a_passenger_and_a_hop_0_flank(strand):
-    # The IS runs from 400 to 600. The passenger's frameshift is 3 bp from 600 and the flank's 5 bp from it, each on
-    # its own; a frameshift 6 bp from it truncates nothing
-    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [
-        (450, 550, Strand.FORWARD, [597]), (605, 700, Strand.FORWARD, [605]), (800, 900, Strand.FORWARD, [606])]},
-        flank_budget=2)
-
-    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS], [strand])})
-
-    side = locus.downstream_flanks if strand == Strand.FORWARD else locus.upstream_flanks
-    assert [(r.feature.id, r.spatial.name, r.effect) for r in locus.passengers + side] == [
-        ("gene_ctgA_1", "INSIDE", Effect.TRUNCATED),
-        ("gene_ctgA_2", "DOWNSTREAM" if strand == Strand.FORWARD else "UPSTREAM", Effect.TRUNCATED),
-        ("gene_ctgA_3", "DOWNSTREAM" if strand == Strand.FORWARD else "UPSTREAM", Effect.NONE)]
-
-
-@pytest.mark.parametrize("strand", [Strand.FORWARD, Strand.REVERSE])
 def test_a_hop_0_flank_whose_frame_runs_open_from_its_start_back_to_the_target_end_is_disrupted(strand):
     # The IS runs from 400 to 600. Of the flanks 20 bp from it, only the first starts facing it with its frame open
     # back to it and no Shine-Dalgarno motif (#126); the second's frame closes 10 bp back. Further out, the third
     # faces away and the fourth has a motif
     builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [
-        (100, 200, Strand.FORWARD, []), (200, 380, Strand.REVERSE, []), (620, 800, Strand.FORWARD, []),
-        (820, 900, Strand.REVERSE, []), (900, 1000, Strand.FORWARD, [])]}, flank_budget=3, start_sites={"ctgA": [
+        (100, 200, Strand.FORWARD), (200, 380, Strand.REVERSE), (620, 800, Strand.FORWARD),
+        (820, 900, Strand.REVERSE), (900, 1000, Strand.FORWARD)]}, flank_budget=3, start_sites={"ctgA": [
             StartSite(500, False), StartSite(50, False), StartSite(10, False), StartSite(500, False),
             StartSite(500, True)]})
 
@@ -679,24 +623,6 @@ def test_a_hop_0_flank_whose_frame_runs_open_from_its_start_back_to_the_target_e
     assert sorted((r.feature.id, r.distance_bp, r.effect) for r in locus.upstream_flanks + locus.downstream_flanks) == [
         ("gene_ctgA_1", 200, Effect.NONE), ("gene_ctgA_2", 20, Effect.DISRUPTED), ("gene_ctgA_3", 20, Effect.NONE),
         ("gene_ctgA_4", 220, Effect.NONE), ("gene_ctgA_5", 300, Effect.NONE)]
-
-
-def test_a_crossing_gene_with_a_frameshift_at_the_target_end_is_both_disrupted_and_truncated():
-    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(550, 800, Strand.FORWARD, [602])]})
-
-    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS])})
-
-    assert _full_summary(locus.downstream_flanks) == [
-        ("gene_ctgA_1", "OVERLAPPING_END", 0, 0, "SAME", Effect.DISRUPTED | Effect.TRUNCATED)]
-
-
-def test_a_passenger_inside_the_target_at_the_overlap_gene_fraction_is_still_truncated_by_a_frameshift_at_its_end():
-    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(500, 650, Strand.FORWARD, [601])]},
-                            overlap_gene_fraction=0.5)
-
-    [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS])})
-
-    assert _full_summary(locus.passengers) == [("gene_ctgA_1", "INSIDE", 0, 0, "SAME", Effect.TRUNCATED)]
 
 
 @pytest.mark.parametrize("is_strand, gene_strand, orientation", [
@@ -712,8 +638,8 @@ def test_a_relation_is_oriented_by_the_strands_of_its_gene_and_target(is_strand,
     builder = _gene_builder({"ctgA": 1000, "ctgB": 1000},
                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0),
                              Edge("ctgB", Strand.REVERSE, "ctgA", Strand.REVERSE, overlap=0)],
-                            {"ctgA": [(100, 200, gene_strand, []), (450, 550, gene_strand, [])],
-                             "ctgB": [(100, 200, gene_strand, [])]}, flank_budget=2)
+                            {"ctgA": [(100, 200, gene_strand), (450, 550, gene_strand)],
+                             "ctgB": [(100, 200, gene_strand)]}, flank_budget=2)
 
     [locus] = builder.assemble({"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 1000, 400, 600, 200, 200)],
                                                [is_strand])})
@@ -729,7 +655,7 @@ def test_a_flank_on_a_contig_entered_backwards_is_oriented_by_the_strand_it_is_r
     builder = _gene_builder({"ctgA": 1000, "ctgB": 1000},
                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.REVERSE, overlap=0),
                              Edge("ctgB", Strand.FORWARD, "ctgA", Strand.REVERSE, overlap=0)],
-                            {"ctgB": [(700, 800, Strand.FORWARD, [])]})
+                            {"ctgB": [(700, 800, Strand.FORWARD)]})
 
     [locus] = builder.assemble({"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 1000, 400, 600, 200, 200)],
                                                [is_strand])})
@@ -747,7 +673,7 @@ def test_a_flank_on_a_contig_entered_backwards_is_oriented_by_the_strand_it_is_r
 def test_a_crossing_gene_nesting_another_is_reported_once_with_one_verdict(fraction, passengers, upstream):
     # #109: IS1's last 300 bp align at ctgA's 30-330, so its first 200 run on past ctgA's start. g0 from 5 to 60
     # crosses the IS start and nests g1 from 10 to 20, which leaves the gene ends unsorted
-    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(5, 60, Strand.FORWARD, []), (10, 20, Strand.FORWARD, [])]},
+    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(5, 60, Strand.FORWARD), (10, 20, Strand.FORWARD)]},
                             flank_budget=2, overlap_gene_fraction=fraction)
 
     [locus] = builder.assemble({"ctgA": _batch([("IS1", 500, 200, 500, "ctgA", 10000, 30, 330, 300, 300)])})

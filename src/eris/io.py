@@ -273,7 +273,7 @@ class ReportRow:
             an isolated locus row, which has no gene.
         topo_hops: Number of graph nodes traversed to find this gene (0 if on the same contig).
         orientation: Strand orientation of the gene relative to the target (same or opposite).
-        effect: Biological impact of the insertion on the gene (e.g., TRUNCATED, NONE).
+        effect: Biological impact of the insertion on the gene (e.g., DISRUPTED, NONE).
         fractional_depth: The relative read depth of the variant path compared to the source contig, indicating sub-clonal abundance.
             In collapse mode the column is copy_number (from anchor depth) instead, followed by copy_number_edges
             (from the anchor link count; 0 for a fallback), copy_tiers (copies@mean anchor depth per depth tier;

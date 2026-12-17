@@ -3,7 +3,6 @@ How one gene stands to one IS copy's target: a passenger or a flank, on which si
 insertion does to it. A gene is related to a target only on a TargetAxis: its contig laid along the target's
 direction, so upstream is always lower. Callers give positions on the contig, and the axis turns them.
 """
-from collections.abc import Iterable
 from typing import NamedTuple, Optional
 
 from eris.constants import CROSSING, Context, Effect, Orientation, Strand
@@ -11,7 +10,6 @@ from eris.interval import Interval
 
 
 # Constants ------------------------------------------------------------------------------------------------------------
-FRAMESHIFT_REACH = 5  # bp from a target end within which a frameshift truncates a gene
 _ROUNDING_TOLERANCE = 1e-9  # bp; far below one base, far above the rounding error of a fraction times a gene length
 
 
@@ -71,14 +69,12 @@ class TargetAxis(NamedTuple):
         offset: Where the contig's position 0 lies on the axis.
         upstream: The target's upstream end on the axis, or None where it is not a target end (see `_relate`).
         downstream: The target's downstream end on the axis, or None likewise.
-        hops: Links crossed to reach the contig; 0 on the target's own contig.
         overlap_gene_fraction: See `_relate`.
     """
     sign: int
     offset: int
     upstream: Optional[End]
     downstream: Optional[End]
-    hops: int = 0
     overlap_gene_fraction: Optional[float] = None
 
     @classmethod
@@ -96,10 +92,10 @@ class TargetAxis(NamedTuple):
         upstream, downstream = (start, end) if sign == 1 else (-end, -start)
         return cls(sign, 0, None if upstream_junction else End(int(upstream), int(upstream_runs_on)),
                    None if downstream_junction else End(int(downstream), int(downstream_runs_on)),
-                   0, overlap_gene_fraction)
+                   overlap_gene_fraction)
 
     @classmethod
-    def across_link(cls, length: int, entered: Strand, starts_at: int, *, downstream: bool, hops: int,
+    def across_link(cls, length: int, entered: Strand, starts_at: int, *, downstream: bool,
                     overlap_gene_fraction: Optional[float] = None) -> 'TargetAxis':
         """
         The axis of a contig `length` bp long that a flank search enters across a link on strand `entered`, walking
@@ -113,23 +109,21 @@ class TargetAxis(NamedTuple):
         # Walking downstream runs in the target's direction, and walking upstream against it
         turn = 1 if downstream else -1
         return cls(turn * walk_sign, turn * walk_offset, None if downstream else End(0),
-                   End(0) if downstream else None, hops, overlap_gene_fraction)
+                   End(0) if downstream else None, overlap_gene_fraction)
 
     @property
     def _target_strand(self) -> Strand:
         """The strand of the contig that the target is read on."""
         return Strand.FORWARD if self.sign == 1 else Strand.REVERSE
 
-    def relate(self, gene: Interval, *, frameshifts: Iterable[int] = (),
-               start_site: Optional[StartSite] = None) -> Relation:
+    def relate(self, gene: Interval, *, start_site: Optional[StartSite] = None) -> Relation:
         """
-        The relation to the target of a gene lying at `gene` on the contig, with frameshifts at the contig positions
-        `frameshifts` and start site `start_site` (see `_relate`).
+        The relation to the target of a gene lying at `gene` on the contig, with start site `start_site`
+        (see `_relate`).
         """
         start, end = self._position(gene.start), self._position(gene.end)
         return _relate(min(start, end), max(start, end), _same_strand(Strand(gene.strand), self._target_strand),
-                      upstream=self.upstream, downstream=self.downstream, hops=self.hops,
-                      frameshifts=[self._position(p) for p in frameshifts],
+                      upstream=self.upstream, downstream=self.downstream,
                       overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
 
     def _position(self, contig_position: int) -> int:
@@ -139,7 +133,7 @@ class TargetAxis(NamedTuple):
 
 # Functions ------------------------------------------------------------------------------------------------------------
 def _relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Optional[End], downstream: Optional[End],
-            hops: int, frameshifts: Iterable[int] = (), overlap_gene_fraction: Optional[float] = None,
+            overlap_gene_fraction: Optional[float] = None,
             start_site: Optional[StartSite] = None) -> Relation:
     """
     The relation of a gene from `start` to `end` to a target, both read in the target's direction.
@@ -151,16 +145,13 @@ def _relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Opti
         upstream: The target's upstream end, or None where it is not a target end: a junction where a stitched target
             runs on into its next piece (#101), or an end out of reach across a link.
         downstream: The target's downstream end, or None likewise.
-        hops: Links crossed to reach the gene; 0 on the target's own contig.
-        frameshifts: The gene's frameshift positions. One within FRAMESHIFT_REACH bp of an end truncates the gene, but
-            only at hop 0: across a link, the target's ends are not on the gene's contig (ADR 0007).
         overlap_gene_fraction: A gene crossing an end with at least this fraction of its length inside the target is
             the target's own gene, so it is inside, not disrupted (#102); None to leave every crossing gene crossing.
         start_site: The gene's start site, or None if not looked up. A gene past an end whose start faces it, whose
             frame runs open back to it and whose start has no Shine-Dalgarno motif is the 3' piece of a gene the
-            insertion split, restarted past it, so it is DISRUPTED (#126, ADR 0010). Unlike a frameshift, this holds
-            at any hop (#131): the open reach stops at the gene's contig's edge, so across a link the rule fires only
-            where the target's end lies on the gene's own contig, and the open stretch it relies on is checked there.
+            insertion split, restarted past it, so it is DISRUPTED (#126, ADR 0010). This holds at any hop (#131): the
+            open reach stops at the gene's contig's edge, so across a link the rule fires only where the target's end
+            lies on the gene's own contig, and the open stretch it relies on is checked there.
 
     Returns:
         A gene past an end is UPSTREAM or DOWNSTREAM of it. A gene crossing an end is OVERLAPPING_START,
@@ -186,8 +177,6 @@ def _relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Opti
 
     if _open_frame_piece(context, distance, same_strand, start_site):
         effect = Effect.DISRUPTED
-    if hops == 0 and _near_an_end(frameshifts, upstream, downstream):
-        effect = Effect.TRUNCATED if effect == Effect.NONE else effect | Effect.TRUNCATED
 
     orientation = Orientation.NONE if same_strand is None else (
         Orientation.SAME if same_strand else Orientation.OPPOSITE)
@@ -237,9 +226,3 @@ def _open_frame_piece(context: Context, distance: int, same_strand: Optional[boo
         return False
     # Read in the target's direction, a gene on the target's strand starts at its upstream end
     return context == Context.DOWNSTREAM if same_strand else context == Context.UPSTREAM
-
-
-def _near_an_end(frameshifts: Iterable[int], upstream: Optional[End], downstream: Optional[End]) -> bool:
-    """Whether any frameshift lies within FRAMESHIFT_REACH bp of a target end."""
-    ends = [e.at for e in (upstream, downstream) if e is not None]
-    return any(abs(pos - at) <= FRAMESHIFT_REACH for pos in frameshifts for at in ends)

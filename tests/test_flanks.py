@@ -12,20 +12,18 @@ F, R = Strand.FORWARD, Strand.REVERSE
 
 
 def _search(lengths, edges, genes, budget=1, rule=SHARED, max_distance=None, overlap_gene_fraction=None,
-            frameshifts=None, start_sites=None):
+            start_sites=None):
     """
     genes: contig -> [(start, end)] of its genes on '+', or [(start, end, strand)], in start order. Circular contigs
         are found from `edges`.
-    frameshifts: (contig, gene index) -> the gene's frameshift positions.
     start_sites: (contig, gene index) -> the gene's start site.
     """
     graph = AssemblyGraph(edges, lengths, circular_contigs(edges))
     batches = {c: IntervalBatch(np.array([g[0] for g in spans]), np.array([g[1] for g in spans]),
                                 np.array([g[2] if len(g) > 2 else F for g in spans], dtype=np.int8))
                for c, spans in genes.items()}
-    shifts, sites = frameshifts or {}, start_sites or {}
+    sites = start_sites or {}
     return FlankSearch(graph, batches, budget, max_distance, rule, overlap_gene_fraction,
-                       lambda contig, index: shifts.get((contig, index), ()),
                        lambda contig, index: sites.get((contig, index)))
 
 
@@ -160,9 +158,8 @@ def test_quirk_a_hop_0_gap_is_measured_from_the_target_span_not_where_the_target
     (R, "downstream", "upstream_junction", Context.OVERLAPPING_END),
 ])
 def test_a_hop_0_flank_is_not_judged_against_a_stitched_pieces_junction(strand, side, junction, context):
-    # The gene from 600 to 980 crosses the outer end and the junction at 950, which is no target end (#101), and its
-    # frameshift 3 bp from the junction truncates nothing (#109)
-    search = _search({"ctgA": 1000}, [], {"ctgA": [(600, 980)]}, frameshifts={("ctgA", 0): [947]})
+    # The gene from 600 to 980 crosses the outer end and the junction at 950, which is no target end (#101)
+    search = _search({"ctgA": 1000}, [], {"ctgA": [(600, 980)]})
 
     flanks = search.search(TargetSpan("ctgA", 700, 950, strand, **{junction: True}))
 
@@ -716,40 +713,6 @@ def test_a_negative_flank_budget_finds_no_flanks_on_the_targets_own_contig():
     assert (flanks.upstream, flanks.downstream) == ([], [])
 
 
-
-
-# Frameshifts: TRUNCATED on the target's own contig only (ADR 0007) ---------------------------------------------------
-@pytest.mark.parametrize("strand, side", [(F, "downstream"), (R, "upstream")])
-@pytest.mark.parametrize("frameshift, effect", [(1003, Effect.TRUNCATED), (1006, Effect.NONE)])
-def test_a_hop_0_flank_with_a_frameshift_within_5_bp_of_the_target_end_is_truncated(strand, side, frameshift, effect):
-    # The target ends at 1000 on either strand: on '+' its end, read backwards its start
-    search = _search({"ctgA": 5000}, [], {"ctgA": [(1001, 1100)]}, frameshifts={("ctgA", 0): [frameshift]})
-
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, strand))
-
-    assert [c.relation.effect for c in getattr(flanks, side)] == [effect]
-
-
-def test_a_flank_across_a_link_is_not_truncated_by_a_frameshift_at_the_target_end():
-    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=0)], {"ctgB": [(0, 100)]},
-                     frameshifts={("ctgB", 0): [0, 2]})
-
-    [flank] = search.search(TargetSpan("ctgA", 800, 1000, F)).downstream
-
-    assert (flank.hops, flank.relation.effect) == (1, Effect.NONE)
-
-
-def test_a_skipped_or_too_distant_gene_is_never_looked_up_for_frameshifts():
-    # The lookup reads the whole contig in production, so only genes reported as flanks pay for it
-    looked_up = []
-    # Crossing genes at both ends are half inside the target, and the gene from 4000 is 950 bp past it
-    search = _search({"ctgA": 10000}, [], {"ctgA": [(100, 200), (3000, 3100), (3400, 3500), (4000, 4100)]},
-                     budget=3, max_distance=500, overlap_gene_fraction=0.1)
-    search.frameshifts = lambda contig, index: looked_up.append(index) or ()
-
-    search.search(TargetSpan("ctgA", 150, 3050, F))
-
-    assert looked_up == [2]
 
 
 # Open-frame pieces: DISRUPTED at any hop (#126, #131, ADR 0010) ------------------------------------------------------

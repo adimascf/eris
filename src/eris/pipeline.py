@@ -11,7 +11,7 @@ from Bio.SeqFeature import SimpleLocation, SeqFeature, CompoundLocation
 
 from mappy import ThreadBuffer
 
-from pyfgs import GeneFinder, Model, Gene, Mutation
+from pyfgs import GeneFinder, Model, Gene
 
 from eris.io import TargetDatabase, GenomeAssembly, gene_id
 from eris.graph import AssemblyGraph, TopologyEngine
@@ -97,7 +97,7 @@ class FeatureRelation:
         distance_bp: Physical distance in base pairs.
         topological_dist: Distance in graph hops.
         orientation: Relative orientation (SAME or OPPOSITE).
-        effect: Combined Effect flags (e.g. TRUNCATED).
+        effect: Combined Effect flags (e.g. DISRUPTED).
     """
     feature: GenomicFeature
     spatial: Context
@@ -236,14 +236,13 @@ class LocusBuilder:
     It uses the TopologyEngine to resolve graph-spanning alignments and then
     identifies flanking and passenger genes for each identified locus.
     """
-    __slots__ = ('topology_engine', 'genome', 'target_feature_type', 'locus_tolerance', 'features', 'genes',
+    __slots__ = ('topology_engine', 'genome', 'target_feature_type', 'locus_tolerance', 'features',
                  'gene_intervals', 'alignments', 'flank_search', 'hubs', 'overlap_gene_fraction', 'start_sites')
 
     def __init__(self, topology_engine: 'TopologyEngine', genome: 'GenomeAssembly',
                  target_feature_type: FeatureType = FeatureType.CDS,
                  flank_budget: int = 3, locus_tolerance: int = 0,
                  features: dict[str, list[GenomicFeature]] = None,
-                 genes: dict[str, list[Gene]] = None,
                  max_flank_distance: Optional[int] = DEFAULT_MAX_FLANK_DISTANCE,
                  gene_intervals: Optional[dict[str, IntervalBatch]] = None,
                  overlap_gene_fraction: Optional[float] = None,
@@ -258,11 +257,10 @@ class LocusBuilder:
             flank_budget: The maximum number of flank genes reported on each side of a locus.
             locus_tolerance: Alignments up to this many bp apart share a locus; at 0, only those on one IS copy do.
             features: Dictionary of GenomicFeatures per contig.
-            genes: Dictionary of PyFGS Gene objects per contig.
             max_flank_distance: Max distance (bp) from the target to a flank, on its own contig or across the
                 graph; None for no limit.
-            gene_intervals: Each contig's genes as intervals sorted by start, indexing `features` and `genes` by
-                their original indices.
+            gene_intervals: Each contig's genes as intervals sorted by start, indexing `features` by their original
+                indices.
             overlap_gene_fraction: A gene crossing a target end with at least this fraction of its length inside the
                 target is the target's own gene: a passenger is INSIDE it, not disrupted, and a flank is skipped as a
                 piece of the target without using up the flank budget (#102). None to leave every crossing gene
@@ -276,13 +274,12 @@ class LocusBuilder:
         self.target_feature_type = target_feature_type
         self.locus_tolerance = locus_tolerance
         self.features = features or {}
-        self.genes = genes or {}
         self.gene_intervals = gene_intervals or {}
         self.start_sites = start_sites or {}
         self.hubs = Hubs(topology_engine.graph)
         rule = BudgetRule.PER_BRANCH if self._collapse else BudgetRule.SHARED
         self.flank_search = FlankSearch(topology_engine.graph, self.gene_intervals, flank_budget, max_flank_distance,
-                                        rule, overlap_gene_fraction, self._frameshifts, self._start_site)
+                                        rule, overlap_gene_fraction, self._start_site)
 
     @property
     def _collapse(self) -> bool:
@@ -359,7 +356,7 @@ class LocusBuilder:
         axis = span.axis(self.overlap_gene_fraction)
         for idx in intervals.query(span.start, span.end):
             index = int(intervals.original_indices[idx])
-            relation = axis.relate(intervals[idx], frameshifts=self._frameshifts(span.contig, index))
+            relation = axis.relate(intervals[idx])
             _add_if_inside(locus, self._feature_relation(span.contig, index, 0, relation))
 
     def _flank(self, candidate: FlankCandidate) -> FeatureRelation:
@@ -371,14 +368,6 @@ class LocusBuilder:
         return FeatureRelation(feature=self.features[contig][index], spatial=relation.context,
                                distance_bp=relation.distance_bp, topological_dist=hops,
                                orientation=relation.orientation, effect=relation.effect)
-
-    def _frameshifts(self, contig: str, index: int) -> list[int]:
-        """The frameshift positions on its contig of the gene with `index` there, as pyfgs finds them."""
-        gene = self.genes[contig][index]  # type: Gene
-        if not (gene.insertions or gene.deletions):
-            return []
-        # Dynamically fetch the sequence from the genome for the mutation checker
-        return [mut.pos for mut in gene.mutations(bytes(self.genome[contig]))]
 
     def _start_site(self, contig: str, index: int) -> Optional[StartSite]:
         """The start site of the gene with `index` on `contig`, if it was read."""
@@ -569,13 +558,12 @@ class Pipeline:
 
     def __call__(self, genome: 'GenomeAssembly', out: Optional[Any] = None) -> Iterable['Locus']:
         """Runs the full pipeline on a genome assembly."""
-        alignments, gene_intervals, gene_features, gene_cds, start_sites = {}, {}, {}, {}, {}
+        alignments, gene_intervals, gene_features, start_sites = {}, {}, {}, {}
 
         for contig_id, g_batch, a_batch, features, genes, sites in self._executor.map(self._process_contig, genome):
             if g_batch:
                 gene_intervals[contig_id] = g_batch
                 gene_features[contig_id] = features
-                gene_cds[contig_id] = genes
                 start_sites[contig_id] = sites
                 if out:
                     out.write_global_genes(contig_id, bytes(genome[contig_id]), genes)
@@ -591,7 +579,6 @@ class Pipeline:
             flank_budget=self.flank_budget,
             locus_tolerance=self.locus_tolerance,
             features=gene_features,
-            genes=gene_cds,
             max_flank_distance=self.max_flank_distance,
             gene_intervals=gene_intervals,
             overlap_gene_fraction=self.overlap_gene_fraction,

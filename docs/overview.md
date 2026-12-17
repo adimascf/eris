@@ -78,7 +78,7 @@ The `LocusBuilder` is the "Biologist" of the pipeline. It translates the mathema
 
 1.  **Inside Passengers:** It sweeps across every node in the stitched path, querying the `IntervalBatch` to pull out any genes trapped *inside* the insertion (e.g., AMR genes carried by a transposon).
 2.  **Upstream / Downstream Flanks:** It looks at the extreme boundaries of the insertion and extracts a user-defined number of flanking genes to establish the genomic neighborhood. If the insertion sits at the absolute end of a contig, the `LocusBuilder` will spill over into the `TopologyEngine` to walk the graph and find flanking genes on adjacent contigs.
-3.  **Mutation Checking:** If an insertion disrupted a gene, the builder accesses the raw DNA bytes to calculate if the feature suffered a frame-shift or physical truncation.
+3.  **Effect:** A gene crossing an end of the insertion is disrupted, as is a flank that is the 3' piece of a gene the insertion split: its start faces the insertion, its reading frame runs open back to it, and its start has no Shine-Dalgarno motif.
 
 ## Step 5: The Output (`OutputManager`)
 Finally, the generated `Locus` objects are flushed to disk. The pipeline exports the isolated DNA of the variant (`.fasta`), the global genomic features (`.gff` / `.faa`), and a rigorous tabular report detailing the precise spatial, topological, and strand-relative orientation of every gene involved in the event.
