@@ -11,7 +11,7 @@ import numpy as np
 from eris.constants import Context, Strand
 from eris.graph import AssemblyGraph, Edge, is_self_link
 from eris.interval import Interval, IntervalBatch
-from eris.relation import End, Relation, StartSite, relate, same_strand
+from eris.relation import Relation, StartSite, TargetAxis
 
 
 # The (start, end) of target alignments on one contig, read along the walk that enters it
@@ -46,6 +46,17 @@ class TargetSpan(NamedTuple):
     beyond_downstream: int = 0
     upstream_junction: bool = False
     downstream_junction: bool = False
+
+    def axis(self, overlap_gene_fraction: Optional[float] = None) -> TargetAxis:
+        """
+        The span's contig laid along its target's direction, on which genes there are related to the target: each end
+        runs on past the contig end by what the target does there (#66), and a junction is no end (#101).
+        """
+        return TargetAxis.on_contig(self.start, self.end, self.strand, upstream_runs_on=self.beyond_upstream,
+                                    downstream_runs_on=self.beyond_downstream,
+                                    upstream_junction=self.upstream_junction,
+                                    downstream_junction=self.downstream_junction,
+                                    overlap_gene_fraction=overlap_gene_fraction)
 
 
 class Branch(NamedTuple):
@@ -122,7 +133,7 @@ class _Side(NamedTuple):
     context: Context
     target: Interval
     beyond: int
-    ends: tuple[Optional[End], Optional[End]]  # the target's ends on its own contig (see `_hop_0_ends`)
+    axis: TargetAxis  # the target's own contig, laid along the target's direction
 
 
 class _Step(NamedTuple):
@@ -190,17 +201,17 @@ class FlankSearch:
                                        claimed, reported_upstream)
         return Flanks(upstream, downstream)
 
-    @staticmethod
-    def _upstream(span: TargetSpan) -> _Side:
+    def _upstream(self, span: TargetSpan) -> _Side:
         forward = _read_forward(span.strand)
         return _Side(span.contig, span.start if forward else span.end, -1 if forward else 1, Context.UPSTREAM,
-                     Interval(span.start, span.end, span.strand), span.beyond_upstream, _hop_0_ends(span))
+                     Interval(span.start, span.end, span.strand), span.beyond_upstream,
+                     span.axis(self.overlap_gene_fraction))
 
-    @staticmethod
-    def _downstream(span: TargetSpan) -> _Side:
+    def _downstream(self, span: TargetSpan) -> _Side:
         forward = _read_forward(span.strand)
         return _Side(span.contig, span.end if forward else span.start, 1 if forward else -1, Context.DOWNSTREAM,
-                     Interval(span.start, span.end, span.strand), span.beyond_downstream, _hop_0_ends(span))
+                     Interval(span.start, span.end, span.strand), span.beyond_downstream,
+                     span.axis(self.overlap_gene_fraction))
 
     def _side_flanks(self, side: _Side, branches: tuple[Branch, ...], blocked: frozenset[str],
                      claimed: set[tuple[str, int]], reported_upstream: frozenset[tuple[str, int]] = frozenset()
@@ -264,19 +275,13 @@ class FlankSearch:
         if not genes:
             return []
         original_indices = cast(np.ndarray, genes.original_indices)
-        target = side.target
-        forward = target.strand == Strand.FORWARD
-        upstream, downstream = side.ends
         found, taken = [], 0
         for i in _nearest_first(genes, side):
             if taken >= self.budget:
                 break
-            index, strand = int(original_indices[i]), Strand(genes.strands[i])
-            start, end = int(genes.starts[i]), int(genes.ends[i])
-            gene = (start, end) if forward else (-end, -start)
+            index, gene = int(original_indices[i]), genes[i]
             start_site = self._start_site(side.contig, index)
-            relation = relate(*gene, same_strand(strand, target.strand), upstream=upstream, downstream=downstream,
-                              hops=0, overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
+            relation = side.axis.relate(gene, start_site=start_site)
             if relation.context == Context.INSIDE:
                 continue  # a piece of the target, a passenger, skipped without using up the budget (#102)
             if relation.context == Context.OVERLAPPING and (side.contig, index) in reported_upstream:
@@ -286,9 +291,7 @@ class FlankSearch:
                 continue
             # Frameshifts only add TRUNCATED, so only reported genes are looked up: the lookup reads the whole contig
             if shifts := (self.frameshifts(side.contig, index) if self.frameshifts else ()):
-                relation = relate(*gene, same_strand(strand, target.strand), upstream=upstream,
-                                  downstream=downstream, hops=0, frameshifts=[p if forward else -p for p in shifts],
-                                  overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
+                relation = side.axis.relate(gene, frameshifts=shifts, start_site=start_site)
             found.append(FlankCandidate(side.contig, index, 0, relation))
         return found
 
@@ -320,11 +323,8 @@ class FlankSearch:
         walk_starts = genes.starts[in_walk_order] if forward else length - genes.ends[in_walk_order]
         walk_ends = genes.ends[in_walk_order] if forward else length - genes.starts[in_walk_order]
         in_targets = _inside_targets(walk_starts, walk_ends, targets) if targets else np.zeros(n, dtype=bool)
-        # The walk runs downstream in the target's direction, or upstream against it
-        downstream = side.context == Context.DOWNSTREAM
-        # Genes are read along the walk, so the target is too: on '+' downstream and '-' upstream, whichever strand it
-        # has on its own contig (#129)
-        target_strand = Strand.FORWARD if downstream else Strand.REVERSE
+        axis = TargetAxis.across_link(length, strand, int(start), downstream=side.context == Context.DOWNSTREAM,
+                                      hops=hops, overlap_gene_fraction=self.overlap_gene_fraction)
 
         original_indices = cast(np.ndarray, genes.original_indices)
         nearest: list[tuple[int, Relation]] = []  # (gene, relation) of the first genes outside the target, to budget
@@ -334,18 +334,8 @@ class FlankSearch:
             if in_targets[k]:
                 continue
             i = int(in_walk_order[k])
-            # Relative to the target's end, along the walk
-            gene_start, gene_end = int(walk_starts[k]) + int(start), int(walk_ends[k]) + int(start)
-            gene_strand = Strand(genes.strands[i] if forward else -genes.strands[i])
-            same = same_strand(gene_strand, target_strand)
             # Read on the gene's own strand, so the same whichever strand the walk enters its contig on (#131)
-            start_site = self._start_site(contig, int(original_indices[i]))
-            if downstream:
-                relation = relate(gene_start, gene_end, same, upstream=None, downstream=End(0), hops=hops,
-                                  overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
-            else:
-                relation = relate(-gene_end, -gene_start, same, upstream=End(0), downstream=None, hops=hops,
-                                  overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
+            relation = axis.relate(genes[i], start_site=self._start_site(contig, int(original_indices[i])))
             if relation.context != Context.INSIDE:
                 nearest.append((i, relation))
         if self.max_distance is not None:
@@ -369,19 +359,6 @@ def _read_forward(strand: Strand) -> bool:
     if strand == Strand.UNSTRANDED:
         raise ValueError("A target span needs a strand to tell its upstream from its downstream")
     return strand == Strand.FORWARD
-
-
-def _hop_0_ends(span: TargetSpan) -> tuple[Optional[End], Optional[End]]:
-    """
-    The upstream then downstream end of a span's target, as `relate` takes them on the target's own contig, read in
-    the target's direction. Each is where the span stops, and runs on past the contig end by what the span's target
-    does there (#66), as for a passenger, so a crossing gene's bases inside the target are counted the same either way
-    (#109). A bound that is a junction is no target end, so it is None.
-    """
-    forward = _read_forward(span.strand)
-    upstream, downstream = (span.start, span.end) if forward else (-span.end, -span.start)
-    return (None if span.upstream_junction else End(int(upstream), span.beyond_upstream),
-            None if span.downstream_junction else End(int(downstream), span.beyond_downstream))
 
 
 def _nearest_first(genes: IntervalBatch, side: _Side) -> np.ndarray:
