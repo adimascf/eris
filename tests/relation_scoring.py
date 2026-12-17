@@ -229,7 +229,6 @@ class RelationScore:
     bands: list[tuple[str, str]] = field(default_factory=list)  # (truth, eris) distance band of each found relation
     distance_errors: list[int] = field(default_factory=list)
     effect: EffectScore = field(default_factory=EffectScore)
-    upregulated: list[tuple[str, str, str]] = field(default_factory=list)  # (group, side, eris gene); not scored
     unplaceable: list[str] = field(default_factory=list)  # reported flank genes with no place on the reference
 
     @property
@@ -416,7 +415,7 @@ def _score_calls(effect: EffectScore, truths: list[TruthRelation], copies: set[I
                     or not matched and any(_overlaps_copy(p, c) for p in placements for c in copies)):
                 effect.unscored += 1
                 continue
-            called = bool(f.relation.effect & Effect.DISRUPTED)
+            called = f.relation.effect is Effect.DISRUPTED
             disrupted = any(t.effect == 'disrupted' for t in matched)
             effect.true_positives += called and disrupted
             effect.true_negatives += not called and not disrupted
@@ -439,7 +438,7 @@ def _ends(c: ISCopy, side: str, covers: Iterable[list[Placement]]) -> list[int]:
 
 
 def _disrupts(nearest: FeatureRelation | None) -> bool:
-    return bool(nearest and nearest.effect & Effect.DISRUPTED)
+    return nearest is not None and nearest.effect is Effect.DISRUPTED
 
 
 def _score_genes(effect: EffectScore, genes: list[list[tuple[TruthRelation, FeatureRelation | None]]],
@@ -483,8 +482,6 @@ def score_relations(truths: list[TruthRelation], loci: list, groups: dict[str, s
     covers = [cover(locus) if cover else [] for locus in loci]
     score = RelationScore(total={side: sum(t.side == side for t in truths) for side in SIDES})
     score.unplaceable = sorted({f.relation.feature.id for f in flanks if not place(f.relation.feature.id)})
-    score.upregulated = [(f.group, f.side, f.relation.feature.id) for f in flanks
-                         if f.relation.effect & Effect.UPREGULATED]
     for f in (f for locus_flanks in per_locus for f in first_flanks(locus_flanks)):
         placements = place(f.relation.feature.id)
         score.first_flanks += 1
@@ -608,7 +605,6 @@ def report(score: RelationScore, by_family: RelationScore | None = None) -> str:
         f"misses: {len(score.misses)}, of which {len(score.budget_misses)} within reach of a larger hops budget",
         *(f"  {cause:6} {k}" for k, cause in sorted(score.miss_causes.items())),
         f"nucleotide mismatches: {sorted(score.nucleotide_mismatches)}",
-        f"UPREGULATED calls (not scored): {score.upregulated}",
         f"unplaceable flank genes: {score.unplaceable}",
     ]
     if by_family is not None:

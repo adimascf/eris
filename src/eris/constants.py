@@ -1,7 +1,7 @@
 """
 Constants shared across modules
 """
-from enum import StrEnum, IntEnum, Flag, auto
+from enum import Enum, StrEnum, IntEnum, auto
 
 
 # String Enums ---------------------------------------------------------------------------------------------------------
@@ -20,14 +20,11 @@ class Orientation(StrEnum):
     NONE = "-"
 
 
-class Effect(Flag):
+class Effect(Enum):
     """
-    Biological impact of a structural variant on a genomic feature.
-    
-    Can be combined using bitwise OR (|) to represent multiple concurrent effects.
+    What an insertion does to a gene it is related to: none, or disrupted (docs/adr/0012: no expression effects).
     """
     NONE = auto()
-    UPREGULATED = auto()
     DISRUPTED = auto()
 
 
