@@ -20,7 +20,7 @@ from eris.hub import Hubs
 from eris.alignment import AlignmentBatch, AlignmentRecord, pooled_identity
 from eris.interval import IntervalBatch, Context, Strand
 from eris.constants import FeatureType, Orientation, Effect, DEFAULT_MAX_FLANK_DISTANCE
-from eris.relation import End, Relation, StartSite, relate, same_strand
+from eris.relation import Relation, StartSite
 from eris.start_site import read_start_site
 from eris.copy_number import CopyNumber, assign_copy_numbers
 from eris.locus_ends import Ends, LocusEnds
@@ -323,8 +323,7 @@ class LocusBuilder:
             intact_batch = batch.filter(cov_mask & id_mask)
 
             if len(intact_batch) > 0:
-                contig_gene_intervals = self.gene_intervals.get(contig_id, IntervalBatch.empty())
-                for locus in self._build_local(contig_id, intact_batch, contig_gene_intervals, locus_ends):
+                for locus in self._build_local(contig_id, intact_batch, locus_ends):
                     yield locus
 
     def _one_path_per_hub(self, paths: list[list['AlignmentRecord']]) -> list[list['AlignmentRecord']]:
@@ -347,31 +346,21 @@ class LocusBuilder:
         locus.upstream_flanks.extend(self._flank(c) for c in flanks.upstream)
         locus.downstream_flanks.extend(self._flank(c) for c in flanks.downstream)
 
-    def _passenger(self, contig: str, idx: int, intervals: 'IntervalBatch', target_strand: Strand,
-                   target_bounds: tuple[int, int], open_ends: tuple[bool, bool] = (False, False),
-                   beyond: tuple[int, int] = (0, 0)) -> FeatureRelation:
+    def _add_passengers(self, locus: 'Locus', span: TargetSpan) -> None:
         """
-        The relation of gene `idx` of `intervals`, inside the target's span, to the target. `open_ends` marks the
-        bounds, low then high, that are not target ends but junctions where a stitched target runs on into its next
-        piece: a gene crossing one does not cross the target there (#101). `beyond` is the target bases, low then
-        high, that run on past the contig end beyond each bound (#66): a gene's bases between the bound and the
-        contig end are inside the target for --overlap-gene-fraction (#102), though the gene still crosses the bound.
+        Adds to a locus's passengers the genes inside its target on the contig of `span`, one piece of the target. A
+        junction where a stitched target runs on into its next piece is no end, so a gene crossing it is inside (#101).
+        Target bases that run on past the contig end count as inside for --overlap-gene-fraction (#102), though a gene
+        there still crosses the end (#66).
         """
-        gene_strand = Strand(intervals.strands[idx])
-        gene_start, gene_end = int(intervals.starts[idx]), int(intervals.ends[idx])
-        index = int(intervals.original_indices[idx])
-        low, high = (None if is_open else End(int(bound), int(runs_on))
-                     for bound, is_open, runs_on in zip(target_bounds, open_ends, beyond))
-        shifts = self._frameshifts(contig, index)
-        same = same_strand(gene_strand, target_strand)
-        if target_strand == Strand.REVERSE:
-            # Read in the target's direction, the high bound is upstream
-            relation = relate(-gene_end, -gene_start, same, upstream=_flip(high), downstream=_flip(low), hops=0,
-                              frameshifts=[-p for p in shifts], overlap_gene_fraction=self.overlap_gene_fraction)
-        else:
-            relation = relate(gene_start, gene_end, same, upstream=low, downstream=high, hops=0,
-                              frameshifts=shifts, overlap_gene_fraction=self.overlap_gene_fraction)
-        return self._feature_relation(contig, index, 0, relation)
+        intervals = self.gene_intervals.get(span.contig)
+        if not intervals:
+            return
+        axis = span.axis(self.overlap_gene_fraction)
+        for idx in intervals.query(span.start, span.end):
+            index = int(intervals.original_indices[idx])
+            relation = axis.relate(intervals[idx], frameshifts=self._frameshifts(span.contig, index))
+            _add_if_inside(locus, self._feature_relation(span.contig, index, 0, relation))
 
     def _flank(self, candidate: FlankCandidate) -> FeatureRelation:
         """The relation of a flank the flank search found to its target."""
@@ -396,8 +385,7 @@ class LocusBuilder:
         sites = self.start_sites.get(contig)
         return sites[index] if sites else None
 
-    def _build_local(self, contig: str, alignment_batch: 'AlignmentBatch', gene_intervals: 'IntervalBatch',
-                     locus_ends: LocusEnds) -> list['Locus']:
+    def _build_local(self, contig: str, alignment_batch: 'AlignmentBatch', locus_ends: LocusEnds) -> list['Locus']:
         """
         Identifies loci within a single contig: one per IS copy its alignments lie on (see
         `same_copy_groups`), so two IS copies that only touch are two loci, each with its own strand and sides (#57).
@@ -422,10 +410,7 @@ class LocusBuilder:
                 fractional_depth=1.0 if self.genome.has_depth else None
             )
 
-            for idx in gene_intervals.query(span.start, span.end):
-                _add_if_inside(locus, self._passenger(contig, idx, gene_intervals, span.strand,
-                                                      (span.start, span.end), beyond=_beyond_low_high(span)))
-
+            self._add_passengers(locus, span)
             self._add_flanks(locus, ends)
 
             loci.append(locus)
@@ -470,21 +455,13 @@ class LocusBuilder:
         ends = locus_ends.stitched(fragments)
         self._add_flanks(locus, ends)
 
-        # 3. INSIDE PASSENGERS (Sweep across ALL fragments, including unaligned synthetic bubbles). Only the start of
-        # the first fragment and the end of the last, along the path, are target ends; the others are junctions (#101)
-        for i, frag in enumerate(fragments):
-            f_ints = self.gene_intervals.get(frag.t_name)
-            if f_ints:
-                runs_on_from, runs_on_to = i > 0, i < len(fragments) - 1
-                open_ends = (runs_on_from, runs_on_to) if frag.strand >= 0 else (runs_on_to, runs_on_from)
-                # Only the outer ends can run on past a contig end: `ends.upstream` from the first fragment's start,
-                # `ends.downstream` from the last fragment's end
-                up = _beyond_low_high(ends.upstream) if not runs_on_from else (0, 0)
-                down = _beyond_low_high(ends.downstream) if not runs_on_to else (0, 0)
-                beyond = (up[0] + down[0], up[1] + down[1])
-                for idx in f_ints.query(frag.t_start, frag.t_end):
-                    _add_if_inside(locus, self._passenger(frag.t_name, idx, f_ints, Strand(frag.strand),
-                                                          (frag.t_start, frag.t_end), open_ends, beyond))
+        # 3. INSIDE PASSENGERS (Sweep across ALL fragments, including unaligned synthetic bubbles). A stitched path has
+        # at least two fragments, and only the start of the first and the end of the last, along the path, are target
+        # ends, which `ends` carries; the others are junctions where the target runs on into its next piece (#101)
+        middle = [TargetSpan(f.t_name, f.t_start, f.t_end, Strand(f.strand), upstream_junction=True,
+                             downstream_junction=True) for f in fragments[1:-1]]
+        for span in [ends.upstream, *middle, ends.downstream]:
+            self._add_passengers(locus, span)
 
         return locus
 
@@ -496,18 +473,6 @@ def _add_if_inside(locus: 'Locus', relation: FeatureRelation) -> None:
     """
     if relation.spatial == Context.INSIDE:
         locus.passengers.append(relation)
-
-
-def _flip(end: Optional[End]) -> Optional[End]:
-    """A target end on a contig, as read on the contig's other strand."""
-    return None if end is None else End(-end.at, end.runs_on)
-
-
-def _beyond_low_high(span: TargetSpan) -> tuple[int, int]:
-    """The target bases a span runs on past the contig end beyond its low then its high bound (#66)."""
-    if span.strand == Strand.REVERSE:
-        return span.beyond_downstream, span.beyond_upstream
-    return span.beyond_upstream, span.beyond_downstream
 
 
 class Pipeline:

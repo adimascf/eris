@@ -1,11 +1,13 @@
 """
 How one gene stands to one IS copy's target: a passenger or a flank, on which side, how far away, and what the
-insertion does to it. Every position here is read in the target's own direction, so upstream is always lower.
+insertion does to it. A gene is related to a target only on a TargetAxis: its contig laid along the target's
+direction, so upstream is always lower. Callers give positions on the contig, and the axis turns them.
 """
 from collections.abc import Iterable
 from typing import NamedTuple, Optional
 
 from eris.constants import CROSSING, Context, Effect, Orientation, Strand
+from eris.interval import Interval
 
 
 # Constants ------------------------------------------------------------------------------------------------------------
@@ -59,10 +61,86 @@ class Relation(NamedTuple):
     orientation: Orientation
 
 
+class TargetAxis(NamedTuple):
+    """
+    One contig laid along a target's direction, so that upstream is always lower: genes on it are related to the
+    target here, and only here, from where they lie on the contig.
+
+    Attributes:
+        sign: 1 where the contig runs in the target's direction, -1 where it runs against it.
+        offset: Where the contig's position 0 lies on the axis.
+        upstream: The target's upstream end on the axis, or None where it is not a target end (see `_relate`).
+        downstream: The target's downstream end on the axis, or None likewise.
+        hops: Links crossed to reach the contig; 0 on the target's own contig.
+        overlap_gene_fraction: See `_relate`.
+    """
+    sign: int
+    offset: int
+    upstream: Optional[End]
+    downstream: Optional[End]
+    hops: int = 0
+    overlap_gene_fraction: Optional[float] = None
+
+    @classmethod
+    def on_contig(cls, start: int, end: int, strand: Strand, *, upstream_runs_on: int = 0,
+                  downstream_runs_on: int = 0, upstream_junction: bool = False, downstream_junction: bool = False,
+                  overlap_gene_fraction: Optional[float] = None) -> 'TargetAxis':
+        """
+        The axis of a target from `start` to `end` on its own contig, read on `strand`. Each end runs on past the
+        contig end beyond it by its `runs_on` (#66), and is None where it is a junction with the next piece (#101).
+        ValueError if the target has no strand, as then it has no upstream.
+        """
+        if strand == Strand.UNSTRANDED:
+            raise ValueError("A target needs a strand to tell its upstream from its downstream")
+        sign = int(strand)
+        upstream, downstream = (start, end) if sign == 1 else (-end, -start)
+        return cls(sign, 0, None if upstream_junction else End(int(upstream), int(upstream_runs_on)),
+                   None if downstream_junction else End(int(downstream), int(downstream_runs_on)),
+                   0, overlap_gene_fraction)
+
+    @classmethod
+    def across_link(cls, length: int, entered: Strand, starts_at: int, *, downstream: bool, hops: int,
+                    overlap_gene_fraction: Optional[float] = None) -> 'TargetAxis':
+        """
+        The axis of a contig `length` bp long that a flank search enters across a link on strand `entered`, walking
+        `downstream` of the target or upstream of it, with the contig starting `starts_at` bp along the walk past
+        where the target ends: negative where the target runs on onto the contig. Only that end is in reach (#64).
+        The target's own strand on its contig plays no part, as the walk reads the target in the direction it walks
+        (#129).
+        """
+        # Along the walk, a contig entered on '+' runs from `starts_at`, and one entered on '-' runs back from `length`
+        walk_sign, walk_offset = (1, starts_at) if entered == Strand.FORWARD else (-1, length + starts_at)
+        # Walking downstream runs in the target's direction, and walking upstream against it
+        turn = 1 if downstream else -1
+        return cls(turn * walk_sign, turn * walk_offset, None if downstream else End(0),
+                   End(0) if downstream else None, hops, overlap_gene_fraction)
+
+    @property
+    def _target_strand(self) -> Strand:
+        """The strand of the contig that the target is read on."""
+        return Strand.FORWARD if self.sign == 1 else Strand.REVERSE
+
+    def relate(self, gene: Interval, *, frameshifts: Iterable[int] = (),
+               start_site: Optional[StartSite] = None) -> Relation:
+        """
+        The relation to the target of a gene lying at `gene` on the contig, with frameshifts at the contig positions
+        `frameshifts` and start site `start_site` (see `_relate`).
+        """
+        start, end = self._position(gene.start), self._position(gene.end)
+        return _relate(min(start, end), max(start, end), _same_strand(Strand(gene.strand), self._target_strand),
+                      upstream=self.upstream, downstream=self.downstream, hops=self.hops,
+                      frameshifts=[self._position(p) for p in frameshifts],
+                      overlap_gene_fraction=self.overlap_gene_fraction, start_site=start_site)
+
+    def _position(self, contig_position: int) -> int:
+        """Where a contig position lies on the axis."""
+        return self.sign * int(contig_position) + self.offset
+
+
 # Functions ------------------------------------------------------------------------------------------------------------
-def relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Optional[End], downstream: Optional[End],
-           hops: int, frameshifts: Iterable[int] = (), overlap_gene_fraction: Optional[float] = None,
-           start_site: Optional[StartSite] = None) -> Relation:
+def _relate(start: int, end: int, same_strand: Optional[bool], *, upstream: Optional[End], downstream: Optional[End],
+            hops: int, frameshifts: Iterable[int] = (), overlap_gene_fraction: Optional[float] = None,
+            start_site: Optional[StartSite] = None) -> Relation:
     """
     The relation of a gene from `start` to `end` to a target, both read in the target's direction.
 
@@ -125,8 +203,8 @@ def inside_enough(inside_bp: int, length: int, fraction: float) -> bool:
     return inside_bp >= fraction * length - _ROUNDING_TOLERANCE
 
 
-def same_strand(gene: Strand, target: Strand) -> Optional[bool]:
-    """Whether a gene is on its target's strand, for `relate`; None when either has no strand."""
+def _same_strand(gene: Strand, target: Strand) -> Optional[bool]:
+    """Whether a gene is on its target's strand, for `_relate`; None when either has no strand."""
     if Strand.UNSTRANDED in (gene, target):
         return None
     return gene == target
