@@ -23,8 +23,8 @@ def _link(downstream: bool):
     the axis position, or back from the contig's end walking upstream: only the end the walk leaves from is in reach.
     """
     if downstream:
-        return TargetAxis.across_link(1000, F, -100, downstream=True, hops=1)
-    return TargetAxis.across_link(1000, R, -100, downstream=False, hops=1)
+        return TargetAxis.across_link(1000, F, -100, downstream=True)
+    return TargetAxis.across_link(1000, R, -100, downstream=False)
 
 
 def _gene(start, end, strand=F):
@@ -91,30 +91,8 @@ def test_a_crossing_gene_at_least_the_overlap_gene_fraction_inside_the_target_is
 
 
 def test_across_a_link_a_crossing_gene_at_least_the_overlap_gene_fraction_inside_the_target_is_inside_it():
-    axis = TargetAxis.across_link(1000, F, -100, downstream=True, hops=1, overlap_gene_fraction=0.5)
+    axis = TargetAxis.across_link(1000, F, -100, downstream=True, overlap_gene_fraction=0.5)
     assert axis.relate(_gene(70, 130)) == _relation(C.INSIDE)  # 30 of 60 bp before the end
-
-
-@pytest.mark.parametrize("axis, gene, frameshifts, effect", [
-    (TARGET, _gene(10, 98), [97], E.TRUNCATED),
-    (TARGET, _gene(100, 200), [105], E.TRUNCATED),  # 5 bp from the end
-    (TARGET, _gene(100, 200), [106], E.NONE),  # 6 bp
-    (TARGET, _gene(-100, 0), [-5], E.TRUNCATED),
-    (TARGET, _gene(80, 150), [102], E.DISRUPTED | E.TRUNCATED),
-    (TARGET, _gene(80, 150), [130, 99], E.DISRUPTED | E.TRUNCATED),
-    # Only at hop 0: across a link the target's ends are not on the gene's contig (ADR 0007)
-    (DOWN_LINK, _gene(110, 150), [101], E.NONE),
-    # A junction is not an end (#101), and a target running on is still judged where its end is (#66)
-    (_target(upstream_junction=True), _gene(-50, 50), [0], E.NONE),
-    (_target(downstream_runs_on=40), _gene(90, 200), [140], E.DISRUPTED),
-])
-def test_a_frameshift_within_5_bp_of_a_target_end_truncates_the_gene(axis, gene, frameshifts, effect):
-    assert axis.relate(gene, frameshifts=frameshifts).effect == effect
-
-
-def test_a_truncated_gene_inside_the_target_at_the_overlap_gene_fraction_is_inside_and_truncated():
-    assert _target(overlap_gene_fraction=0.5).relate(_gene(50, 150), frameshifts=[101]) == _relation(
-        C.INSIDE, 0, E.TRUNCATED)
 
 
 # An open-frame piece (#126, ADR 0010): a flank whose start faces the target end, its frame open back to it
@@ -144,11 +122,6 @@ OPEN = StartSite(open_reach=50, shine_dalgarno=False)
 def test_a_flank_whose_frame_runs_open_from_its_start_back_to_the_target_end_is_disrupted(axis, gene, start,
                                                                                          expected):
     assert axis.relate(gene, start_site=start) == expected
-
-
-def test_an_open_frame_piece_with_a_frameshift_at_the_target_end_is_both_disrupted_and_truncated():
-    assert TARGET.relate(_gene(103, 300), start_site=OPEN, frameshifts=[104]).effect == (
-        E.DISRUPTED | E.TRUNCATED)
 
 
 @pytest.mark.parametrize("strand, orientation", [
@@ -199,7 +172,7 @@ def test_a_gene_on_the_targets_own_contig_is_read_in_the_targets_direction(stran
 ])
 def test_a_gene_across_a_link_is_read_along_the_walk_whatever_the_targets_own_strand(downstream, entered, gene,
                                                                                     expected):
-    axis = TargetAxis.across_link(1000, entered, 100, downstream=downstream, hops=1)
+    axis = TargetAxis.across_link(1000, entered, 100, downstream=downstream)
     assert axis.relate(gene) == expected
 
 
@@ -211,28 +184,25 @@ def test_a_gene_across_a_link_is_read_along_the_walk_whatever_the_targets_own_st
     (False, R, _gene(960, 990), _relation(C.INSIDE)),
 ])
 def test_across_a_link_only_the_target_end_the_walk_leaves_from_is_in_reach(downstream, entered, gene, expected):
-    axis = TargetAxis.across_link(1000, entered, -50, downstream=downstream, hops=1)
+    axis = TargetAxis.across_link(1000, entered, -50, downstream=downstream)
     assert axis.relate(gene) == expected
 
 
-@pytest.mark.parametrize("axis, gene, frameshifts, start_site, expected", [
-    # A frameshift is placed on the contig, and truncates within 5 bp of the end in the target's direction
-    (_minus(), _gene(40, 98, R), [96], None, _relation(C.DOWNSTREAM, 2, E.TRUNCATED)),
-    (_minus(), _gene(40, 98, R), [94], None, _relation(C.DOWNSTREAM, 2)),
+@pytest.mark.parametrize("axis, gene, start_site, expected", [
     # Run-on past the contig end beyond the upstream end counts as inside the target (#66, #102)
-    (_minus(upstream_runs_on=40, overlap_gene_fraction=0.9), _gene(190, 240, R), [], None, _relation(C.INSIDE)),
-    (_minus(upstream_runs_on=40), _gene(190, 240, R), [], None, _relation(C.OVERLAPPING_START, 0, E.DISRUPTED)),
+    (_minus(upstream_runs_on=40, overlap_gene_fraction=0.9), _gene(190, 240, R), None, _relation(C.INSIDE)),
+    (_minus(upstream_runs_on=40), _gene(190, 240, R), None, _relation(C.OVERLAPPING_START, 0, E.DISRUPTED)),
     # A junction at the downstream bound, the low one on '-', is not an end (#101)
-    (_minus(downstream_junction=True), _gene(80, 130, R), [], None, _relation(C.INSIDE)),
+    (_minus(downstream_junction=True), _gene(80, 130, R), None, _relation(C.INSIDE)),
     # On '-' a gene's start is its high end: one on the target's strand starts facing the downstream end (ADR 0010)
-    (_minus(), _gene(20, 80, R), [], OPEN, _relation(C.DOWNSTREAM, 20, E.DISRUPTED)),
-    (_minus(), _gene(20, 80), [], OPEN, _relation(C.DOWNSTREAM, 20, orientation=OPP)),
-    # Across a link, frameshifts never truncate, but an open-frame piece is still disrupted (ADR 0007, #131)
-    (TargetAxis.across_link(1000, R, 0, downstream=False, hops=1), _gene(900, 980, R), [998], OPEN,
+    (_minus(), _gene(20, 80, R), OPEN, _relation(C.DOWNSTREAM, 20, E.DISRUPTED)),
+    (_minus(), _gene(20, 80), OPEN, _relation(C.DOWNSTREAM, 20, orientation=OPP)),
+    # Across a link, an open-frame piece is still disrupted (#131)
+    (TargetAxis.across_link(1000, R, 0, downstream=False), _gene(900, 980, R), OPEN,
      _relation(C.UPSTREAM, 20, E.DISRUPTED, OPP)),
 ])
-def test_frameshifts_and_start_sites_are_read_on_the_targets_axis(axis, gene, frameshifts, start_site, expected):
-    assert axis.relate(gene, frameshifts=frameshifts, start_site=start_site) == expected
+def test_ends_and_start_sites_are_read_on_the_targets_axis(axis, gene, start_site, expected):
+    assert axis.relate(gene, start_site=start_site) == expected
 
 
 def test_a_target_without_a_strand_has_no_axis():

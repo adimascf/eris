@@ -516,8 +516,8 @@ def test_matched_flank_sequences_do_not_change(relation_benchmark):
 
 
 # Effect benchmark (#117) -------------------------------------------------------------------------------------------
-# Scores eris's DISRUPTED or TRUNCATED calls against the truth's `disrupted`, as assess/effect_report.py does (#116),
-# on every reported flank (#115). See docs/adr/0009-effect-truth-from-split-genes.md.
+# Scores eris's DISRUPTED calls against the truth's `disrupted`, as assess/effect_report.py does (#116), on every
+# reported flank (#115). See docs/adr/0009-effect-truth-from-split-genes.md.
 class EffectBenchmark(NamedTuple):
     assembly: str  # paths are relative to DATA_DIR
     truth: str

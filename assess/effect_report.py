@@ -1,16 +1,16 @@
 """
-Prints the effect assessment of eris (#116): how well its DISRUPTED and TRUNCATED calls match the effect truth on
-the EC958 complete genome, its two shovill assemblies and the synthetic insertions, with the truth's cross-checks and
-one descriptive statistic that is not a label. See docs/adr/0009-effect-truth-from-split-genes.md.
+Prints the effect assessment of eris (#116): how well its DISRUPTED calls match the effect truth on the EC958 complete
+genome, its two shovill assemblies and the synthetic insertions, with the truth's cross-checks and one descriptive
+statistic that is not a label. See docs/adr/0009-effect-truth-from-split-genes.md.
 
 eris runs in-process on each dataset, as the relation benchmark in tests/test_integration.py runs it, and is scored
 with tests/relation_scoring.py. A dataset whose files are missing from DATA is skipped, as is a section whose inputs
 are missing.
 
 - **Per dataset**: the effect report of the scorer: the confusion matrix, precision, recall and F1, each false call
-  and miss by cause, the TRUNCATED calls and the unscored flanks. On the synthetic genome only the loci of the
-  inserted IS are scored, since the 61 IS already in EC958 have no truth there. Its recall is per disrupted gene,
-  found when eris disrupts either of the gene's two pieces (#122); the per-piece recall is printed next to it.
+  and miss by cause, and the unscored flanks. On the synthetic genome only the loci of the inserted IS are scored,
+  since the 61 IS already in EC958 have no truth there. Its recall is per disrupted gene, found when eris disrupts
+  either of the gene's two pieces (#122); the per-piece recall is printed next to it.
 - **Named literature loci**: fimB at ISEc53 (Totsika et al. 2011), catB4 at IS26_7 (same paper) and tssM at
   ISEc12_3 (Cummins et al. 2023). eris's call is the effect of its nearest matching flank on the truth's side.
 - **EC958 complete only**: agreement of the truth with the submitter annotation, read from the output of the #114

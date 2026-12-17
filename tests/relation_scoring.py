@@ -28,7 +28,6 @@ SIDES = ('upstream', 'downstream')
 # A gene crossing an end of the IS is reported as a passenger, but it is a flank on the side it sticks out of
 OVERLAP_SIDES = {Context.OVERLAPPING_START: 'upstream', Context.OVERLAPPING_END: 'downstream'}
 MIN_OVERLAP = 0.5  # of the shorter of the eris gene and the RefSeq CDS
-DISRUPTING = Effect.DISRUPTED | Effect.TRUNCATED  # a truncation is a kind of disruption
 MIN_IDENTITY = 0.99  # over the aligned part, for a matched flank's sequence to count as correct
 MIN_CDS_COVERAGE = 0.8  # of the RefSeq CDS; waived when it is partial or pseudo
 RelationKey = tuple[str, str, str]  # (group, side, locus tag)
@@ -173,7 +172,7 @@ EffectKey = tuple[str, str, str]  # (group, side, eris gene id) of a false call,
 @dataclass
 class EffectScore:
     """
-    eris's DISRUPTED or TRUNCATED calls against the truth's `disrupted`, a truncation counting as a disruption.
+    eris's DISRUPTED calls against the truth's `disrupted`.
     Precision is over every reported flank whose truth effect is scored; recall is over the truth's disrupted
     relations, so the false negatives count truth relations and the other cells count reported flanks. Where the
     truth writes a disrupted gene as its two pieces (the synthetic set, #122), recall is per gene instead, since a
@@ -188,7 +187,6 @@ class EffectScore:
     truth_found: int = 0  # ... whose nearest matching flank (of either piece) eris calls disrupted
     pieces_disrupted: int = 0  # disrupted pieces of split genes, each counted on its own
     pieces_found: int = 0
-    truncated: int = 0  # reported flanks called TRUNCATED
     unscored: int = 0  # reported flanks whose truth effect is unknown
     # Each false call or miss with its cause, one of EFFECT_CAUSES, as ('FP' or 'FN', key, cause)
     errors: list[tuple[str, EffectKey, str]] = field(default_factory=list)
@@ -411,7 +409,6 @@ def _score_calls(effect: EffectScore, truths: list[TruthRelation], copies: set[I
     """
     for flanks, is_placements in zip(per_locus, covers):
         for f in flanks:
-            effect.truncated += bool(f.relation.effect & Effect.TRUNCATED)
             placements = place(f.relation.feature.id)
             matched = [t for t in truths
                        if t.group == f.group and t.side == f.side and any(matches(p, t) for p in placements)]
@@ -419,7 +416,8 @@ def _score_calls(effect: EffectScore, truths: list[TruthRelation], copies: set[I
                     or not matched and any(_overlaps_copy(p, c) for p in placements for c in copies)):
                 effect.unscored += 1
                 continue
-            called, disrupted = bool(f.relation.effect & DISRUPTING), any(t.effect == 'disrupted' for t in matched)
+            called = bool(f.relation.effect & Effect.DISRUPTED)
+            disrupted = any(t.effect == 'disrupted' for t in matched)
             effect.true_positives += called and disrupted
             effect.true_negatives += not called and not disrupted
             if not called or disrupted:
@@ -441,7 +439,7 @@ def _ends(c: ISCopy, side: str, covers: Iterable[list[Placement]]) -> list[int]:
 
 
 def _disrupts(nearest: FeatureRelation | None) -> bool:
-    return bool(nearest and nearest.effect & DISRUPTING)
+    return bool(nearest and nearest.effect & Effect.DISRUPTED)
 
 
 def _score_genes(effect: EffectScore, genes: list[list[tuple[TruthRelation, FeatureRelation | None]]],
@@ -584,8 +582,8 @@ def effect_report(effect: EffectScore) -> list[str]:
     """The effect's confusion matrix, precision, recall and F1, and each error by cause."""
     causes = effect.causes()
     return [
-        "effect, TRUNCATED counting as DISRUPTED (FN counts truth relations, or genes where the truth splits them into"
-        " pieces; the other cells reported flanks):",
+        "effect (FN counts truth relations, or genes where the truth splits them into pieces; the other cells reported"
+        " flanks):",
         "                   truth disrupted  truth none",
         f"  eris disrupted   {effect.true_positives:15}  {effect.false_positives:10}",
         f"  eris none        {effect.false_negatives:15}  {effect.true_negatives:10}",
@@ -595,7 +593,7 @@ def effect_report(effect: EffectScore) -> list[str]:
         *([f"  recall per piece: {effect.pieces_found}/{effect.pieces_disrupted} = {effect.piece_recall:.3f}"]
           if effect.pieces_disrupted else []),
         *(f"  {kind} by cause: " + ", ".join(f"{c} {n}" for c, n in causes[kind].items()) for kind in ('FP', 'FN')),
-        f"  TRUNCATED calls: {effect.truncated}; unscored flanks: {effect.unscored}",
+        f"  unscored flanks: {effect.unscored}",
         *(f"    {kind} {cause:10} {key}" for kind, key, cause in sorted(effect.errors)),
     ]
 
