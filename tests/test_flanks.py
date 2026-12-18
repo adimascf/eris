@@ -457,7 +457,9 @@ def test_a_gene_just_before_the_origin_flanks_a_target_at_the_start_of_a_circula
 
 @pytest.mark.parametrize("limit, reported", [(299, False), (300, True)])
 def test_a_flank_across_the_origin_is_reported_only_within_the_max_flank_distance(limit, reported):
-    flanks = _circle(10000, [(300, 600), (5000, 5500)], max_distance=limit).search(_ends(TargetSpan("chrom", 9800, 10000, F)))
+    search = _circle(10000, [(300, 600), (5000, 5500)], max_distance=limit)
+
+    flanks = search.search(_ends(TargetSpan("chrom", 9800, 10000, F)))
 
     assert _found(flanks.downstream) == ([("chrom", 0, 300, 1)] if reported else [])
 
@@ -715,8 +717,6 @@ def test_a_negative_flank_budget_finds_no_flanks_on_the_targets_own_contig():
     assert (flanks.upstream, flanks.downstream) == ([], [])
 
 
-
-
 # Open-frame pieces: DISRUPTED at any hop (#126, #131, ADR 0010) ------------------------------------------------------
 def _across_link_flank(side, entry, strand, start_site):
     """
@@ -915,4 +915,3 @@ def test_a_crossing_gene_nesting_another_is_reported_once_with_one_verdict(fract
 
     assert [(i, context, effect) for i, context, _, effect in _summary(found.passengers)] == passengers
     assert [(i, context, effect) for i, context, _, effect in _summary(found.upstream)] == upstream
-

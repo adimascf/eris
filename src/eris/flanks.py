@@ -157,11 +157,12 @@ class FlankSearch:
     """
     Searches the genomic context of one locus at a time.
 
-    Its passengers are the genes inside the target, swept piece by piece. Each side is searched first along the target's own contig (hop 0), then breadth-first across the assembly graph out
-    of the contig end on that side, and, for a repeat hub, along each of its branches on that side. A side reports at
-    most `budget` genes from its own contig, and the graph walk takes whatever budget is left at each contig (see
-    BudgetRule). Genes further than `max_distance` from the target are left out wherever they lie (#55), and a gene the
-    graph walk reports for one side is not reported again for the other (#54).
+    Its passengers are the genes inside the target, swept piece by piece. Each side is searched first along the
+    target's own contig (hop 0), then breadth-first across the assembly graph out of the contig end on that side, and,
+    for a repeat hub, along each of its branches on that side. A side reports at most `budget` genes from its own
+    contig, and the graph walk takes whatever budget is left at each contig (see BudgetRule). Genes further than
+    `max_distance` from the target are left out wherever they lie (#55), and a gene the graph walk reports for one side
+    is not reported again for the other (#54).
     """
     __slots__ = ('graph', 'genes', 'budget', 'max_distance', 'rule', 'overlap_gene_fraction')
 
@@ -190,6 +191,7 @@ class FlankSearch:
         The genomic context of one locus: the passengers inside each of its target's pieces, and the flanks upstream of
         its upstream end and downstream of its downstream end, plus along the branches of its repeat hub, if any.
         """
+        passengers = self._passengers(ends.pieces)
         branches = ends.branches or HubBranches()
         claimed: set[GeneCall] = set()  # genes the graph walks report; shared by both sides, never by loci
         upstream = self._side_flanks(self._upstream(ends.upstream), branches.upstream, branches.blocked, claimed)
@@ -197,7 +199,7 @@ class FlankSearch:
         reported_upstream = frozenset(c.gene for c in upstream if c.hops == 0)
         downstream = self._side_flanks(self._downstream(ends.downstream), branches.downstream, branches.blocked,
                                        claimed, reported_upstream)
-        return GenomicContext(self._passengers(ends.pieces), upstream, downstream)
+        return GenomicContext(passengers, upstream, downstream)
 
     def _passengers(self, pieces: tuple[TargetSpan, ...]) -> list[RelatedGene]:
         """
@@ -235,8 +237,9 @@ class FlankSearch:
                      ) -> list[RelatedGene]:
         """
         One side's flanks, leaving out the hop-0 genes in `reported_upstream` (see `_own_contig`). The graph walk places
-        every contig by where it starts along the walk, relative to where the target ends: past the side's boundary by `side.beyond`, or for a branch, past the hub's edge by its `carried`.
-        Linked contigs share their link's overlap, so each overlap is counted once.
+        every contig by where it starts along the walk, relative to where the target ends: past the side's boundary
+        by `side.beyond`, or for a branch, past the hub's edge by its `carried`. Linked contigs share their link's
+        overlap, so each overlap is counted once.
         """
         limit = self.max_distance
         found = self._own_contig(side, reported_upstream)

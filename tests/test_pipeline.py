@@ -286,8 +286,6 @@ def test_a_flank_across_a_link_is_measured_from_where_the_target_ends_when_its_a
     assert [f.distance_bp for f in getattr(locus, f"{side}_flanks")] == [205]
 
 
-
-
 def _hub_locus(mode, extra_alignments=None):
     """
     IS1 runs off the end of a1, across the unaligned 1 kb 'hub', and into the start of b1. The hub is a collapsed

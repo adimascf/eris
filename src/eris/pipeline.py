@@ -331,9 +331,9 @@ class LocusBuilder:
     def _add_context(self, locus: 'Locus', ends: Ends) -> None:
         """Searches for the genomic context of a locus from its ends, its passengers and flanks, and adds it to it."""
         context = self.flank_search.search(ends)
-        locus.passengers.extend(_feature_relation(*g) for g in context.passengers)
-        locus.upstream_flanks.extend(_feature_relation(*g) for g in context.upstream)
-        locus.downstream_flanks.extend(_feature_relation(*g) for g in context.downstream)
+        for relations, related in ((locus.passengers, context.passengers), (locus.upstream_flanks, context.upstream),
+                                   (locus.downstream_flanks, context.downstream)):
+            relations.extend(_feature_relation(g.gene, g.hops, g.relation) for g in related)
 
     def _build_local(self, contig: str, alignment_batch: 'AlignmentBatch', locus_ends: LocusEnds) -> list['Locus']:
         """
