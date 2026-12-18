@@ -1,11 +1,11 @@
 import pytest
 import numpy as np
 from Bio.Seq import Seq
+from contig_genes import contig_genes, name_of
 
 from eris.alignment import AlignmentBatch
 from eris.constants import Effect, FeatureType, Strand
 from eris.graph import AssemblyGraph, Edge, TopologyEngine
-from eris.interval import IntervalBatch
 from eris.io import GenomeAssembly, format_contig_path
 from eris.pipeline import LocusBuilder, Locus, GenomicFeature, LocationSegment
 from eris.relation import StartSite
@@ -27,13 +27,20 @@ def _batch(rows, strands=None):
     )
 
 
-def _builder(lengths, edges=(), mode='variant', depths=None, intervals=None, flank_budget=0, circular=frozenset(),
-             **builder_args):
+def _builder(lengths, edges=(), genes=None, mode='variant', depths=None, start_sites=None, flank_budget=1,
+             circular=frozenset(), **builder_args):
+    """
+    genes: contig -> the (start, end) of its one gene on '+', or a list of them, or of (start, end, strand), in start
+        order; each is named gene_<contig>_<n> from 1 (see name_of).
+    start_sites: contig -> each of its genes' start site (see contig_genes).
+    """
     depths = depths if depths is not None else {c: 10.0 for c in lengths}
     genome = GenomeAssembly("test", {c: Seq("A" * n) for c, n in lengths.items()}, list(edges), depths, lengths,
                             frozenset(circular))
     engine = TopologyEngine(AssemblyGraph.from_genome(genome), depths, mode=mode)
-    return LocusBuilder(engine, genome, flank_budget=flank_budget, gene_intervals=intervals, **builder_args)
+    genes = {c: [spans] if isinstance(spans, tuple) else spans for c, spans in (genes or {}).items()}
+    return LocusBuilder(engine, genome, flank_budget=flank_budget, genes=contig_genes(genes, start_sites),
+                        **builder_args)
 
 
 def test_assemble_drops_local_alignments_below_min_identity():
@@ -70,11 +77,7 @@ def test_two_abutting_copies_of_different_iss_are_two_loci_each_with_its_own_str
     # ISEc9 on '+' at 1000-2000 and IS5 on '-' at 1998-3200 share 2 bp, as in EC958. Each is the other's flank on
     # the shared side: ISEc9's downstream and IS5's downstream (IS5 is read backwards, so its downstream is leftwards)
     genes = [(100, 900), (1100, 1900), (2100, 3100), (3300, 4000)]  # left flank, ISEc9 tnp, IS5 tnp, right flank
-    intervals = {"ctgA": IntervalBatch(np.array([s for s, _ in genes]), np.array([e for _, e in genes]),
-                                       np.array([Strand.FORWARD] * len(genes), dtype=np.int8))}
-    features = {"ctgA": [GenomicFeature(f"g{s}", FeatureType.CDS, [LocationSegment("ctgA", s, e, Strand.FORWARD)])
-                         for s, e in genes]}
-    builder = _builder({"ctgA": 5000}, intervals=intervals, flank_budget=1, features=features)
+    builder = _builder({"ctgA": 5000}, genes={"ctgA": genes})
     alignments = {"ctgA": _batch([("ISEc9", 1000, 0, 1000, "ctgA", 5000, 1000, 2000, 1000, 1000),
                                   ("IS5", 1202, 0, 1202, "ctgA", 5000, 1998, 3200, 1202, 1202)],
                                  strands=[Strand.FORWARD, Strand.REVERSE])}
@@ -82,12 +85,13 @@ def test_two_abutting_copies_of_different_iss_are_two_loci_each_with_its_own_str
     loci = sorted(builder.assemble(alignments), key=lambda locus: locus.start)
 
     def sides(locus):
-        return ([f.feature.id for f in locus.upstream_flanks], [f.feature.id for f in locus.downstream_flanks])
+        return ([name_of(f.feature.id) for f in locus.upstream_flanks],
+                [name_of(f.feature.id) for f in locus.downstream_flanks])
     assert [([t.id for t in locus.targets], locus.start, locus.end) for locus in loci] == [
         (["ISEc9"], 1000, 2000), (["IS5"], 1998, 3200)]
     assert [locus.targets[0].bounding_strand for locus in loci] == [Strand.FORWARD, Strand.REVERSE]
-    assert [sides(locus) for locus in loci] == [(["g100"], ["g2100"]), (["g3300"], ["g1100"])]
-    assert [[p.feature.id for p in locus.passengers] for locus in loci] == [["g1100"], ["g2100"]]
+    assert [sides(locus) for locus in loci] == [(["gene_ctgA_1"], ["gene_ctgA_3"]), (["gene_ctgA_4"], ["gene_ctgA_2"])]
+    assert [[name_of(p.feature.id) for p in locus.passengers] for locus in loci] == [["gene_ctgA_2"], ["gene_ctgA_3"]]
 
 
 def test_two_near_identical_targets_on_one_copy_are_one_locus():
@@ -245,36 +249,20 @@ def test_local_sequence_is_its_slice_of_the_contig():
     assert locus.extract_sequence(genome, AssemblyGraph.from_genome(genome)) == "AACCCG"
 
 
-def _flank_builder(lengths, edges, gene_spans, mode='variant', **builder_args):
-    """
-    gene_spans: contig -> (start, end) of its one gene, named gene_<contig>, or a list of them in start order, named
-    gene_<contig>_<n> from 1; all read on '+'. Flanks are searched one gene deep.
-    """
-    named = {c: [(f"gene_{c}", *spans)] if isinstance(spans, tuple) else
-             [(f"gene_{c}_{n}", s, e) for n, (s, e) in enumerate(spans, 1)] for c, spans in gene_spans.items()}
-    intervals = {c: IntervalBatch(np.array([s for _, s, _ in genes]), np.array([e for _, _, e in genes]),
-                                  np.array([Strand.FORWARD] * len(genes), dtype=np.int8))
-                 for c, genes in named.items()}
-    features = {c: [GenomicFeature(name, FeatureType.CDS, [LocationSegment(c, s, e, Strand.FORWARD)])
-                    for name, s, e in genes] for c, genes in named.items()}
-    return _builder(lengths, edges, mode=mode, intervals=intervals, flank_budget=1, features=features,
-                    **builder_args)
-
-
 def _relation_summary(relations):
-    return [(r.feature.id, r.spatial.name, r.distance_bp, r.effect.name) for r in relations]
+    return [(name_of(r.feature.id), r.spatial.name, r.distance_bp, r.effect.name) for r in relations]
 
 
 def test_a_gene_on_the_next_contig_that_runs_back_into_the_is_end_is_disrupted():
     # 'ctgA+ -> ctgB+' share 100 bp, so ctgB's gene at 30 sits at ctgA's 930, 70 bp inside the IS ending at 1000
-    builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
-                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=100)],
-                             {"ctgB": (30, 600)})
+    builder = _builder({"ctgA": 1000, "ctgB": 1000},
+                       [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=100)],
+                       {"ctgB": (30, 600)})
     alignments = {"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 1000, 800, 1000, 200, 200)])}
 
     [locus] = builder.assemble(alignments)
 
-    assert _relation_summary(locus.downstream_flanks) == [("gene_ctgB", "OVERLAPPING_END", 0, "DISRUPTED")]
+    assert _relation_summary(locus.downstream_flanks) == [("gene_ctgB_1", "OVERLAPPING_END", 0, "DISRUPTED")]
 
 
 @pytest.mark.parametrize("mode", ["variant", "collapse"])
@@ -288,9 +276,9 @@ def test_a_flank_across_a_link_is_measured_from_where_the_target_ends_when_its_a
         mode, strand, aln, side):
     # ctgB starts at ctgA's 900, so its gene at 500 sits at 1400, 405 bp past the alignment's end at 995: 205 bp past
     # the target's end 200 bp further on
-    builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
-                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=100)],
-                             {"ctgB": (500, 800)}, mode=mode)
+    builder = _builder({"ctgA": 1000, "ctgB": 1000},
+                       [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=100)],
+                       {"ctgB": (500, 800)}, mode=mode)
     alignments = {"ctgA": _batch([("IS1", 500, *aln, "ctgA", 1000, 695, 995, 300, 300)], [strand])}
 
     [locus] = builder.assemble(alignments)
@@ -307,14 +295,14 @@ def test_a_flank_across_a_link_is_measured_from_where_the_target_ends_when_its_a
 def test_a_local_gene_overlapping_the_is_upstream_end_overlaps_its_start_and_downstream_end_its_end(strand, gene, context):
     # The graph walk follows the same convention: START is the upstream end in the IS's own direction. A crossing gene
     # is a flank on the side it sticks out of, not a passenger (#109)
-    builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": gene})
+    builder = _builder({"ctgA": 10000}, [], {"ctgA": gene})
     alignments = {"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 10000, 400, 600, 200, 200)], [strand])}
 
     [locus] = builder.assemble(alignments)
 
     side = locus.upstream_flanks if context == "OVERLAPPING_START" else locus.downstream_flanks
     assert locus.passengers == []
-    assert _relation_summary(side) == [("gene_ctgA", context, 0, "DISRUPTED")]
+    assert _relation_summary(side) == [("gene_ctgA_1", context, 0, "DISRUPTED")]
 
 
 def _hub_locus(mode, extra_alignments=None):
@@ -328,8 +316,8 @@ def _hub_locus(mode, extra_alignments=None):
              Edge("hub", Strand.FORWARD, "b2", Strand.FORWARD, overlap=100),
              Edge("hub", Strand.FORWARD, "b3", Strand.REVERSE)]
     genes = {"a1": (4000, 4500), "a2": (4200, 4600), "b1": (500, 800), "b2": (300, 600), "b3": (600, 750)}
-    builder = _flank_builder(lengths, edges, genes, mode=mode,
-                             depths={"hub": 30.0} | {c: 10.0 for c in lengths if c != "hub"})
+    builder = _builder(lengths, edges, genes, mode=mode,
+                       depths={"hub": 30.0} | {c: 10.0 for c in lengths if c != "hub"})
     alignments = {
         "a1": _batch([("IS1", 1600, 0, 300, "a1", 5000, 4700, 5000, 300, 300)]),
         "b1": _batch([("IS1", 1600, 1300, 1600, "b1", 1000, 0, 300, 300, 300)]),
@@ -339,7 +327,7 @@ def _hub_locus(mode, extra_alignments=None):
 
 
 def _flank_relations(flanks):
-    return sorted((f.feature.id, f.distance_bp, f.topological_dist) for f in flanks)
+    return sorted((name_of(f.feature.id), f.distance_bp, f.topological_dist) for f in flanks)
 
 
 def test_collapse_mode_walks_a_hubs_flanks_from_every_link_leaving_it():
@@ -349,8 +337,8 @@ def test_collapse_mode_walks_a_hubs_flanks_from_every_link_leaving_it():
     locus = _hub_locus('collapse')
 
     assert _flank_relations(locus.downstream_flanks) == [
-        ("gene_b1", 200, 0), ("gene_b2", 200, 1), ("gene_b3", 250, 1)]
-    assert _flank_relations(locus.upstream_flanks) == [("gene_a1", 200, 0), ("gene_a2", 400, 1)]
+        ("gene_b1_1", 200, 0), ("gene_b2_1", 200, 1), ("gene_b3_1", 250, 1)]
+    assert _flank_relations(locus.upstream_flanks) == [("gene_a1_1", 200, 0), ("gene_a2_1", 400, 1)]
 
 
 def test_a_hub_branch_is_measured_from_where_its_own_copys_target_ends():
@@ -366,15 +354,15 @@ def test_a_hub_branch_is_measured_from_where_its_own_copys_target_ends():
     locus = _hub_locus('collapse', extra_alignments=alignments)
 
     assert _flank_relations(locus.downstream_flanks) == [
-        ("gene_b1", 200, 0), ("gene_b2", 100, 1), ("gene_b3", 100, 1)]
-    assert _flank_relations(locus.upstream_flanks) == [("gene_a1", 200, 0), ("gene_a2", 200, 1)]
+        ("gene_b1_1", 200, 0), ("gene_b2_1", 100, 1), ("gene_b3_1", 100, 1)]
+    assert _flank_relations(locus.upstream_flanks) == [("gene_a1_1", 200, 0), ("gene_a2_1", 200, 1)]
 
 
 def test_variant_mode_walks_flanks_only_from_the_ends_of_the_stitched_path():
     locus = _hub_locus('variant')
 
-    assert _flank_relations(locus.downstream_flanks) == [("gene_b1", 200, 0)]
-    assert _flank_relations(locus.upstream_flanks) == [("gene_a1", 200, 0)]
+    assert _flank_relations(locus.downstream_flanks) == [("gene_b1_1", 200, 0)]
+    assert _flank_relations(locus.upstream_flanks) == [("gene_a1_1", 200, 0)]
 
 
 def _middle_hub_locus(mode, stub_genes, stub_length=1000, stub_alignments=()):
@@ -386,8 +374,8 @@ def _middle_hub_locus(mode, stub_genes, stub_length=1000, stub_alignments=()):
     lengths = {"a1": 5000, "h1": 400, "h2": 400, "h3": 200, "b1": 1000, "stub": stub_length}
     edges = [Edge(u, Strand.FORWARD, v, Strand.FORWARD) for u, v in zip(("a1",) + hub, hub + ("b1",))]
     edges.append(Edge("h2", Strand.FORWARD, "stub", Strand.FORWARD, overlap=100))
-    builder = _flank_builder(lengths, edges, {"a1": (4000, 4500), "b1": (500, 800), "stub": stub_genes}, mode=mode,
-                             depths={c: 30.0 if c in hub else 10.0 for c in lengths})
+    builder = _builder(lengths, edges, {"a1": (4000, 4500), "b1": (500, 800), "stub": stub_genes}, mode=mode,
+                       depths={c: 30.0 if c in hub else 10.0 for c in lengths})
     alignments = {
         "a1": _batch([("IS1", 1600, 0, 300, "a1", 5000, 4700, 5000, 300, 300)]),
         "b1": _batch([("IS1", 1600, 1300, 1600, "b1", 1000, 0, 300, 300, 300)]),
@@ -404,15 +392,15 @@ def test_collapse_mode_walks_flanks_from_a_link_leaving_the_middle_of_a_hub():
     locus = _middle_hub_locus('collapse', (300, 600))
 
     assert [s.contig for s in locus.targets[0].segments] == ["a1", "h1", "h2", "h3", "b1"]
-    assert _flank_relations(locus.downstream_flanks) == [("gene_b1", 200, 0), ("gene_stub", 200, 1)]
-    assert _flank_relations(locus.upstream_flanks) == [("gene_a1", 200, 0)]
+    assert _flank_relations(locus.downstream_flanks) == [("gene_b1_1", 200, 0), ("gene_stub_1", 200, 1)]
+    assert _flank_relations(locus.upstream_flanks) == [("gene_a1_1", 200, 0)]
 
 
 def test_a_middle_branch_is_measured_from_where_its_own_copys_target_ends():
     # IS1B runs on from h2 onto the stub to 200, 100 bp past the overlap, so the gene at 300 is 100 bp away
     locus = _middle_hub_locus('collapse', (300, 600), stub_alignments=[(0, 200)])
 
-    assert ("gene_stub", 100, 1) in _flank_relations(locus.downstream_flanks)
+    assert ("gene_stub_1", 100, 1) in _flank_relations(locus.downstream_flanks)
 
 
 def test_a_gene_inside_the_target_covering_a_middle_branchs_first_contig_is_skipped_without_using_the_budget():
@@ -421,13 +409,13 @@ def test_a_gene_inside_the_target_covering_a_middle_branchs_first_contig_is_skip
     locus = _middle_hub_locus('collapse', [(50, 250), (290, 400)], stub_length=400, stub_alignments=[(0, 300)])
 
     assert _relation_summary(locus.downstream_flanks) == [
-        ("gene_b1", "DOWNSTREAM", 200, "NONE"), ("gene_stub_2", "OVERLAPPING_END", 0, "DISRUPTED")]
+        ("gene_b1_1", "DOWNSTREAM", 200, "NONE"), ("gene_stub_2", "OVERLAPPING_END", 0, "DISRUPTED")]
 
 
 def test_variant_mode_walks_no_flanks_from_a_link_leaving_the_middle_of_a_hub():
     locus = _middle_hub_locus('variant', (300, 600))
 
-    assert _flank_relations(locus.downstream_flanks) == [("gene_b1", 200, 0)]
+    assert _flank_relations(locus.downstream_flanks) == [("gene_b1_1", 200, 0)]
 
 
 @pytest.mark.parametrize("depths, expected", [(None, 1.0), ({}, None)])
@@ -450,8 +438,8 @@ def test_a_stitched_paths_walk_may_reenter_the_path_when_its_hub_has_no_branches
     lengths = {"a1": 5000, "hub": 1000, "b1": 1000}
     edges = [Edge("a1", Strand.FORWARD, "hub", Strand.FORWARD), Edge("hub", Strand.FORWARD, "b1", Strand.FORWARD),
              Edge("b1", Strand.FORWARD, "a1", Strand.FORWARD)]
-    builder = _flank_builder(lengths, edges, {"a1": (4000, 4500)}, mode='collapse',
-                             depths={"hub": 30.0, "a1": 10.0, "b1": 10.0}, max_flank_distance=None)
+    builder = _builder(lengths, edges, {"a1": (4000, 4500)}, mode='collapse',
+                       depths={"hub": 30.0, "a1": 10.0, "b1": 10.0}, max_flank_distance=None)
     alignments = {
         "a1": _batch([("IS1", 1600, 0, 300, "a1", 5000, 4700, 5000, 300, 300)]),
         "b1": _batch([("IS1", 1600, 1300, 1600, "b1", 1000, 0, 300, 300, 300)]),
@@ -460,8 +448,8 @@ def test_a_stitched_paths_walk_may_reenter_the_path_when_its_hub_has_no_branches
     [locus] = builder.assemble(alignments, min_coverage=0.30, min_identity=0.0)
 
     assert [s.contig for s in locus.targets[0].segments] == ["a1", "hub", "b1"]
-    assert [(f.feature.id, f.distance_bp, f.topological_dist) for f in locus.downstream_flanks] == [
-        ("gene_a1", 4700, 1)]
+    assert [(name_of(f.feature.id), f.distance_bp, f.topological_dist) for f in locus.downstream_flanks] == [
+        ("gene_a1_1", 4700, 1)]
 
 
 # Passengers of a stitched target (#101) ----------------------------------------------------------------------------
@@ -476,9 +464,9 @@ def test_only_the_outer_ends_of_a_stitched_target_are_target_ends_for_its_passen
         mode, strand, aln_a, aln_b, contexts):
     # gene_ctgA_2 and gene_ctgB_1 cross the junction between the pieces, where the IS just continues, so they are
     # passengers; gene_ctgA_1 and gene_ctgB_2 cross the target's outer ends, so they are flanks (#109)
-    builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
-                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
-                             {"ctgA": [(400, 600), (900, 1000)], "ctgB": [(0, 100), (400, 600)]}, mode=mode)
+    builder = _builder({"ctgA": 1000, "ctgB": 1000},
+                       [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
+                       {"ctgA": [(400, 600), (900, 1000)], "ctgB": [(0, 100), (400, 600)]}, mode=mode)
     alignments = {
         "ctgA": _batch([("IS1", 1000, *aln_a, "ctgA", 1000, 500, 998, 498, 498)], [strand]),
         "ctgB": _batch([("IS1", 1000, *aln_b, "ctgB", 1000, 2, 504, 502, 502)], [strand]),
@@ -505,7 +493,7 @@ _LOCAL_IS = ("IS1", 200, 0, 200, "ctgA", 10000, 400, 600, 200, 200)  # the IS fr
 def test_a_local_crossing_gene_at_least_the_overlap_gene_fraction_inside_the_target_is_a_passenger(strand, gene,
                                                                                                     expected):
     # Otherwise it is a flank (#109)
-    builder = _flank_builder({"ctgA": 10000}, [], {"ctgA": gene}, overlap_gene_fraction=0.5)
+    builder = _builder({"ctgA": 10000}, [], {"ctgA": gene}, overlap_gene_fraction=0.5)
 
     [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS], [strand])})
 
@@ -518,9 +506,9 @@ def test_a_local_crossing_gene_at_least_the_overlap_gene_fraction_inside_the_tar
 def test_a_flank_across_a_link_at_least_the_overlap_gene_fraction_inside_the_target_is_not_reported():
     # ctgB's gene at 30 sits at ctgA's 930: 70 of its 100 bp lie inside the IS ending at 1000, so it is a piece of the
     # IS, like a gene wholly inside it, and the next gene outward is the flank
-    builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
-                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=100)],
-                             {"ctgB": [(30, 130), (500, 800)]}, overlap_gene_fraction=0.5)
+    builder = _builder({"ctgA": 1000, "ctgB": 1000},
+                       [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=100)],
+                       {"ctgB": [(30, 130), (500, 800)]}, overlap_gene_fraction=0.5)
     alignments = {"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 1000, 800, 1000, 200, 200)])}
 
     [locus] = builder.assemble(alignments)
@@ -531,9 +519,9 @@ def test_a_flank_across_a_link_at_least_the_overlap_gene_fraction_inside_the_tar
 def test_a_passenger_crossing_a_stitched_targets_outer_end_is_measured_against_that_end_alone():
     # The IS runs from ctgA's 500 on into ctgB up to its 504. gene_ctgA_1 has 100 of its 200 bp inside the IS, and
     # gene_ctgB_1 54 of 200; gene_ctgA_2 crosses only the junction, where the IS runs on, so it is inside (#101)
-    builder = _flank_builder({"ctgA": 1000, "ctgB": 1000},
-                             [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
-                             {"ctgA": [(400, 600), (900, 1000)], "ctgB": [(450, 650)]}, overlap_gene_fraction=0.5)
+    builder = _builder({"ctgA": 1000, "ctgB": 1000},
+                       [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
+                       {"ctgA": [(400, 600), (900, 1000)], "ctgB": [(450, 650)]}, overlap_gene_fraction=0.5)
     alignments = {
         "ctgA": _batch([("IS1", 1000, 0, 498, "ctgA", 1000, 500, 998, 498, 498)]),
         "ctgB": _batch([("IS1", 1000, 498, 1000, "ctgB", 1000, 2, 504, 502, 502)]),
@@ -555,11 +543,11 @@ def test_a_passenger_crossing_a_stitched_targets_outer_end_is_measured_against_t
 def test_a_passenger_is_measured_against_where_the_target_ends_past_the_contig_end(strand, aln):
     # The gene from 960 to the contig end lies wholly inside the IS, which ends 200 bp past the alignment's end at
     # 995, not 35 of its 40 bp
-    builder = _flank_builder({"ctgA": 1000}, [], {"ctgA": (960, 1000)}, overlap_gene_fraction=0.9)
+    builder = _builder({"ctgA": 1000}, [], {"ctgA": (960, 1000)}, overlap_gene_fraction=0.9)
 
     [locus] = builder.assemble({"ctgA": _batch([("IS1", 500, *aln, "ctgA", 1000, 695, 995, 300, 300)], [strand])})
 
-    assert _relation_summary(locus.passengers) == [("gene_ctgA", "INSIDE", 0, "NONE")]
+    assert _relation_summary(locus.passengers) == [("gene_ctgA_1", "INSIDE", 0, "NONE")]
 
 
 @pytest.mark.parametrize("lengths, strand, q_length, aln_a, aln_b, gene", [
@@ -577,8 +565,8 @@ def test_a_passenger_is_measured_against_where_the_target_ends_past_the_contig_e
 ])
 def test_a_passenger_at_a_stitched_targets_outer_end_is_measured_against_where_it_ends_past_the_contig_end(
         lengths, strand, q_length, aln_a, aln_b, gene):
-    builder = _flank_builder(lengths, [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
-                             {gene[0]: gene[1]}, overlap_gene_fraction=0.99)
+    builder = _builder(lengths, [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0)],
+                       {gene[0]: gene[1]}, overlap_gene_fraction=0.99)
     alignments = {
         c: _batch([("IS1", q_length, qs, qe, c, length, ts, te, te - ts, te - ts)], [strand])
         for c, (qs, qe, length, ts, te) in (("ctgA", aln_a), ("ctgB", aln_b))
@@ -586,24 +574,12 @@ def test_a_passenger_at_a_stitched_targets_outer_end_is_measured_against_where_i
 
     [locus] = builder.assemble(alignments, min_coverage=0.30, min_identity=0.0)
 
-    assert _relation_summary(locus.passengers) == [(f"gene_{gene[0]}", "INSIDE", 0, "NONE")]
+    assert _relation_summary(locus.passengers) == [(f"gene_{gene[0]}_1", "INSIDE", 0, "NONE")]
 
 
 # Orientation and the duplicate crossing gene, through the whole builder (#108) ----------------------------------------
-def _gene_builder(lengths, edges, genes, flank_budget=1, **builder_args):
-    """
-    genes: contig -> [(start, end, strand)] in start order, named gene_<contig>_<n> from 1.
-    """
-    intervals = {c: IntervalBatch(np.array([g[0] for g in gs]), np.array([g[1] for g in gs]),
-                                  np.array([g[2] for g in gs], dtype=np.int8)) for c, gs in genes.items()}
-    features = {c: [GenomicFeature(f"gene_{c}_{n}", FeatureType.CDS, [LocationSegment(c, s, e, strand)])
-                    for n, (s, e, strand) in enumerate(gs, 1)] for c, gs in genes.items()}
-    return _builder(lengths, edges, intervals=intervals, flank_budget=flank_budget, features=features,
-                    **builder_args)
-
-
 def _full_summary(relations):
-    return [(r.feature.id, r.spatial.name, r.distance_bp, r.topological_dist, r.orientation.name, r.effect)
+    return [(name_of(r.feature.id), r.spatial.name, r.distance_bp, r.topological_dist, r.orientation.name, r.effect)
             for r in relations]
 
 
@@ -612,7 +588,7 @@ def test_a_hop_0_flank_whose_frame_runs_open_from_its_start_back_to_the_target_e
     # The IS runs from 400 to 600. Of the flanks 20 bp from it, only the first starts facing it with its frame open
     # back to it and no Shine-Dalgarno motif (#126); the second's frame closes 10 bp back. Further out, the third
     # faces away and the fourth has a motif
-    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [
+    builder = _builder({"ctgA": 10000}, [], {"ctgA": [
         (100, 200, Strand.FORWARD), (200, 380, Strand.REVERSE), (620, 800, Strand.FORWARD),
         (820, 900, Strand.REVERSE), (900, 1000, Strand.FORWARD)]}, flank_budget=3, start_sites={"ctgA": [
             StartSite(500, False), StartSite(50, False), StartSite(10, False), StartSite(500, False),
@@ -620,7 +596,8 @@ def test_a_hop_0_flank_whose_frame_runs_open_from_its_start_back_to_the_target_e
 
     [locus] = builder.assemble({"ctgA": _batch([_LOCAL_IS], [strand])})
 
-    assert sorted((r.feature.id, r.distance_bp, r.effect) for r in locus.upstream_flanks + locus.downstream_flanks) == [
+    flanks = locus.upstream_flanks + locus.downstream_flanks
+    assert sorted((name_of(r.feature.id), r.distance_bp, r.effect) for r in flanks) == [
         ("gene_ctgA_1", 200, Effect.NONE), ("gene_ctgA_2", 20, Effect.DISRUPTED), ("gene_ctgA_3", 20, Effect.NONE),
         ("gene_ctgA_4", 220, Effect.NONE), ("gene_ctgA_5", 300, Effect.NONE)]
 
@@ -635,27 +612,27 @@ def test_a_hop_0_flank_whose_frame_runs_open_from_its_start_back_to_the_target_e
 ])
 def test_a_relation_is_oriented_by_the_strands_of_its_gene_and_target(is_strand, gene_strand, orientation):
     # A passenger, a hop-0 flank and a flank on ctgB, which is entered on its own strand
-    builder = _gene_builder({"ctgA": 1000, "ctgB": 1000},
-                            [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0),
-                             Edge("ctgB", Strand.REVERSE, "ctgA", Strand.REVERSE, overlap=0)],
-                            {"ctgA": [(100, 200, gene_strand), (450, 550, gene_strand)],
-                             "ctgB": [(100, 200, gene_strand)]}, flank_budget=2)
+    builder = _builder({"ctgA": 1000, "ctgB": 1000},
+                       [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.FORWARD, overlap=0),
+                       Edge("ctgB", Strand.REVERSE, "ctgA", Strand.REVERSE, overlap=0)],
+                       {"ctgA": [(100, 200, gene_strand), (450, 550, gene_strand)],
+                       "ctgB": [(100, 200, gene_strand)]}, flank_budget=2)
 
     [locus] = builder.assemble({"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 1000, 400, 600, 200, 200)],
                                                [is_strand])})
 
     relations = locus.passengers + locus.upstream_flanks + locus.downstream_flanks
-    assert sorted((r.feature.id, r.orientation.name) for r in relations) == [
+    assert sorted((name_of(r.feature.id), r.orientation.name) for r in relations) == [
         ("gene_ctgA_1", orientation), ("gene_ctgA_2", orientation), ("gene_ctgB_1", orientation)]
 
 
 @pytest.mark.parametrize("is_strand, orientation", [(Strand.FORWARD, "OPPOSITE"), (Strand.REVERSE, "SAME")])
 def test_a_flank_on_a_contig_entered_backwards_is_oriented_by_the_strand_it_is_read_on(is_strand, orientation):
     # ctgB is entered on its '-' strand, so its '+' gene is read on '-'
-    builder = _gene_builder({"ctgA": 1000, "ctgB": 1000},
-                            [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.REVERSE, overlap=0),
-                             Edge("ctgB", Strand.FORWARD, "ctgA", Strand.REVERSE, overlap=0)],
-                            {"ctgB": [(700, 800, Strand.FORWARD)]})
+    builder = _builder({"ctgA": 1000, "ctgB": 1000},
+                       [Edge("ctgA", Strand.FORWARD, "ctgB", Strand.REVERSE, overlap=0),
+                       Edge("ctgB", Strand.FORWARD, "ctgA", Strand.REVERSE, overlap=0)],
+                       {"ctgB": [(700, 800, Strand.FORWARD)]})
 
     [locus] = builder.assemble({"ctgA": _batch([("IS1", 200, 0, 200, "ctgA", 1000, 400, 600, 200, 200)],
                                                [is_strand])})
@@ -673,10 +650,10 @@ def test_a_flank_on_a_contig_entered_backwards_is_oriented_by_the_strand_it_is_r
 def test_a_crossing_gene_nesting_another_is_reported_once_with_one_verdict(fraction, passengers, upstream):
     # #109: IS1's last 300 bp align at ctgA's 30-330, so its first 200 run on past ctgA's start. g0 from 5 to 60
     # crosses the IS start and nests g1 from 10 to 20, which leaves the gene ends unsorted
-    builder = _gene_builder({"ctgA": 10000}, [], {"ctgA": [(5, 60, Strand.FORWARD), (10, 20, Strand.FORWARD)]},
-                            flank_budget=2, overlap_gene_fraction=fraction)
+    builder = _builder({"ctgA": 10000}, [], {"ctgA": [(5, 60, Strand.FORWARD), (10, 20, Strand.FORWARD)]},
+                       flank_budget=2, overlap_gene_fraction=fraction)
 
     [locus] = builder.assemble({"ctgA": _batch([("IS1", 500, 200, 500, "ctgA", 10000, 30, 330, 300, 300)])})
 
-    assert [(r.feature.id, r.spatial.name, r.effect) for r in locus.passengers] == passengers
-    assert [(r.feature.id, r.spatial.name, r.effect) for r in locus.upstream_flanks] == upstream
+    assert [(name_of(r.feature.id), r.spatial.name, r.effect) for r in locus.passengers] == passengers
+    assert [(name_of(r.feature.id), r.spatial.name, r.effect) for r in locus.upstream_flanks] == upstream

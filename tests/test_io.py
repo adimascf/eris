@@ -251,14 +251,14 @@ def test_report_gene_id_matches_the_gff_and_fasta_ids(tmp_path):
     gff_ids = re.findall(r"ID=([^;]+);", Path(f"{prefix}_assembly.gff").read_text())
     faa_ids = re.findall(r"^>(\S+)", Path(f"{prefix}_proteins.faa").read_text(), re.M)
     fna_ids = re.findall(r"^>(\S+)", Path(f"{prefix}_cds.fna").read_text(), re.M)
-    # The report names a gene by the id of its GenomicFeature, built in Pipeline._process_contig
+    # The report names a gene by the id of its GeneCall, built in Pipeline._process_contig
     pipeline = Pipeline.__new__(Pipeline)
     pipeline.target_db = SimpleNamespace(aligner=SimpleNamespace(map=lambda *a, **k: []))
     pipeline._gene_finder = GeneFinder(model=Model.Complete, whole_genome=False)
     report_ids = []
     for contig_id, sequence, _ in contigs:
-        _, _, _, features, _, _ = pipeline._process_contig((contig_id, Seq(sequence.decode())))
-        report_ids += [f.id for f in features]
+        _, genes, _, _ = pipeline._process_contig((contig_id, Seq(sequence.decode())))
+        report_ids += [g.id for g in genes]
     assert report_ids == gff_ids == faa_ids == fna_ids
 
 

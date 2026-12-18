@@ -25,6 +25,7 @@ from eris.graph import Edge, circular_contigs
 from eris.interval import Strand
 from eris.constants import FeatureType
 from eris.copy_number import CopyNumber, UNIQUE
+from eris.genes import gene_id as _gene_id
 
 
 # Constants ------------------------------------------------------------------------------------------------------------
@@ -454,8 +455,8 @@ class OutputManager:
 
 # Functions ------------------------------------------------------------------------------------------------------------
 def gene_id(contig_id: str, gene: Gene) -> str:
-    """The gene ID of a gene call: its contig, start and end in 1-based closed coordinates."""
-    return f"{contig_id}_{gene.start + 1}_{gene.end}"
+    """The gene ID of a pyfgs gene call, as its GeneCall gives it (see `eris.genes.gene_id`)."""
+    return _gene_id(contig_id, gene.start, gene.end)
 
 
 def format_gff_line(contig_id: str, sequence: bytes, gene: Gene) -> str:
