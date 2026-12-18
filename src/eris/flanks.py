@@ -2,22 +2,19 @@
 The flank search: the genes flanking one locus on each side, along the target's own contig and out across the
 assembly graph.
 """
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from enum import Enum
-from typing import NamedTuple, Optional, cast
-
-import numpy as np
+from typing import NamedTuple, Optional
 
 from eris.constants import Context, Strand
+from eris.genes import ContigGenes, GeneCall, WalkGene
 from eris.graph import AssemblyGraph, Edge, is_self_link
-from eris.interval import Interval, IntervalBatch
-from eris.relation import Relation, StartSite, TargetAxis
+from eris.interval import Interval
+from eris.relation import Relation, TargetAxis
 
 
 # The (start, end) of target alignments on one contig, read along the walk that enters it
 WalkSpans = tuple[tuple[int, int], ...]
-# A gene's start site, by its contig and its original index there; None if it has none
-StartSites = Callable[[str, int], Optional[StartSite]]
 
 
 # Classes --------------------------------------------------------------------------------------------------------------
@@ -94,14 +91,12 @@ class FlankCandidate(NamedTuple):
     One gene flanking a locus.
 
     Attributes:
-        contig: The gene's contig.
-        gene_index: The gene's original index on its contig.
+        gene: The gene.
         hops: Links crossed to reach the gene; 0 on the target's own contig.
         relation: How the gene stands to the target: UPSTREAM or DOWNSTREAM, or crossing the target's end on that side
             (#64); on the target's own contig (hop 0), against both of the target's ends.
     """
-    contig: str
-    gene_index: int
+    gene: GeneCall
     hops: int
     relation: Relation
 
@@ -155,22 +150,20 @@ class FlankSearch:
     BudgetRule). Genes further than `max_distance` from the target are left out wherever they lie (#55), and a gene the
     graph walk reports for one side is not reported again for the other (#54).
     """
-    __slots__ = ('graph', 'genes', 'budget', 'max_distance', 'rule', 'overlap_gene_fraction', 'start_sites')
+    __slots__ = ('graph', 'genes', 'budget', 'max_distance', 'rule', 'overlap_gene_fraction')
 
-    def __init__(self, graph: AssemblyGraph, genes: Mapping[str, IntervalBatch], budget: int,
-                 max_distance: Optional[int], rule: BudgetRule, overlap_gene_fraction: Optional[float] = None,
-                 start_sites: Optional[StartSites] = None):
+    def __init__(self, graph: AssemblyGraph, genes: Mapping[str, ContigGenes], budget: int,
+                 max_distance: Optional[int], rule: BudgetRule, overlap_gene_fraction: Optional[float] = None):
         """
         Args:
             graph: The assembly graph.
-            genes: Each contig's genes, sorted by start.
+            genes: Each contig's gene calls. A gene's start site disrupts a flank, at any hop, whose frame runs open
+                from its start back to the target end (#126, #131).
             budget: Max flanks on each side.
             max_distance: Max flank distance in bp, on the target's own contig or across the graph; None for no limit.
             rule: How the budget is shared between links.
             overlap_gene_fraction: A gene crossing a target end with at least this fraction of its length inside the
                 target is a piece of the target, skipped without using up the budget (#102); None to skip none.
-            start_sites: Looks up a gene's start site, which disrupts a flank, at any hop, whose frame runs open from
-                its start back to the target end (#126, #131); None to look up none.
         """
         self.graph = graph
         self.genes = genes
@@ -178,7 +171,6 @@ class FlankSearch:
         self.max_distance = max_distance
         self.rule = rule
         self.overlap_gene_fraction = overlap_gene_fraction
-        self.start_sites = start_sites
 
     def search(self, first: TargetSpan, last: Optional[TargetSpan] = None, *,
                branches: Optional[HubBranches] = None) -> Flanks:
@@ -187,10 +179,10 @@ class FlankSearch:
         branches of its repeat hub, if any.
         """
         branches = branches or HubBranches()
-        claimed: set[tuple[str, int]] = set()  # genes the graph walks report; shared by both sides, never by loci
+        claimed: set[GeneCall] = set()  # genes the graph walks report; shared by both sides, never by loci
         upstream = self._side_flanks(self._upstream(first), branches.upstream, branches.blocked, claimed)
         # A hop-0 gene crossing both target ends is a flank on both sides, so it is reported upstream if it fits (#109)
-        reported_upstream = frozenset((c.contig, c.gene_index) for c in upstream if c.hops == 0)
+        reported_upstream = frozenset(c.gene for c in upstream if c.hops == 0)
         downstream = self._side_flanks(self._downstream(last or first), branches.downstream, branches.blocked,
                                        claimed, reported_upstream)
         return Flanks(upstream, downstream)
@@ -208,7 +200,7 @@ class FlankSearch:
                      span.axis(self.overlap_gene_fraction))
 
     def _side_flanks(self, side: _Side, branches: tuple[Branch, ...], blocked: frozenset[str],
-                     claimed: set[tuple[str, int]], reported_upstream: frozenset[tuple[str, int]] = frozenset()
+                     claimed: set[GeneCall], reported_upstream: frozenset[GeneCall] = frozenset()
                      ) -> list[FlankCandidate]:
         """
         One side's flanks, leaving out the hop-0 genes in `reported_upstream` (see `_own_contig`). The graph walk places every contig by where it starts along the walk, relative to where the
@@ -258,7 +250,7 @@ class FlankSearch:
                     queue.append(_Step(entered, link.v_strand, left, step.hops + 1, entered_start))
         return found
 
-    def _own_contig(self, side: _Side, reported_upstream: frozenset[tuple[str, int]] = frozenset()
+    def _own_contig(self, side: _Side, reported_upstream: frozenset[GeneCall] = frozenset()
                     ) -> list[FlankCandidate]:
         """
         The flanks on the target's own contig, nearest first, up to the budget: genes crossing the target's end on this
@@ -268,29 +260,23 @@ class FlankSearch:
         genes = self.genes.get(side.contig)
         if not genes:
             return []
-        original_indices = cast(np.ndarray, genes.original_indices)
         found, taken = [], 0
-        for i in _nearest_first(genes, side):
+        for gene in genes.reaching_past(side.boundary, side.direction):
             if taken >= self.budget:
                 break
-            index, gene = int(original_indices[i]), genes[i]
-            relation = side.axis.relate(gene, start_site=self._start_site(side.contig, index))
+            relation = side.axis.relate(gene.interval, start_site=gene.start_site)
             if relation.context == Context.INSIDE:
                 continue  # a piece of the target, a passenger, skipped without using up the budget (#102)
-            if relation.context == Context.OVERLAPPING and (side.contig, index) in reported_upstream:
+            if relation.context == Context.OVERLAPPING and gene in reported_upstream:
                 continue  # crossing both ends, already reported upstream, so it uses up no budget here
             taken += 1
             if self.max_distance is not None and relation.distance_bp > self.max_distance:
                 continue
-            found.append(FlankCandidate(side.contig, index, 0, relation))
+            found.append(FlankCandidate(gene, 0, relation))
         return found
 
-    def _start_site(self, contig: str, index: int) -> Optional[StartSite]:
-        """The start site of the gene with original `index` on `contig`, or None if start sites are not looked up."""
-        return self.start_sites(contig, index) if self.start_sites else None
-
     def _across_link(self, side: _Side, contig: str, strand: Strand, start: int, hops: int, budget: int,
-                     claimed: set[tuple[str, int]], targets: WalkSpans = ()
+                     claimed: set[GeneCall], targets: WalkSpans = ()
                      ) -> tuple[list[FlankCandidate], int]:
         """
         The flanks on a contig the graph walk enters on `strand`, starting at `start` relative to the target's end:
@@ -305,41 +291,31 @@ class FlankSearch:
         genes = self.genes.get(contig)
         if genes is None:
             return [], 0
-        n = len(genes)
-        forward = strand == Strand.FORWARD
         length = self.graph.contig_lengths[contig]
-        # Where each gene starts and ends once the contig is read along the walk
-        in_walk_order = np.arange(n) if forward else np.arange(n)[::-1]
-        walk_starts = genes.starts[in_walk_order] if forward else length - genes.ends[in_walk_order]
-        walk_ends = genes.ends[in_walk_order] if forward else length - genes.starts[in_walk_order]
-        in_targets = _inside_targets(walk_starts, walk_ends, targets) if targets else np.zeros(n, dtype=bool)
         axis = TargetAxis.across_link(length, strand, int(start), downstream=side.context == Context.DOWNSTREAM,
                                       overlap_gene_fraction=self.overlap_gene_fraction)
 
-        original_indices = cast(np.ndarray, genes.original_indices)
-        nearest: list[tuple[int, Relation]] = []  # (gene, relation) of the first genes outside the target, to budget
-        for k in range(n):
+        nearest: list[tuple[GeneCall, Relation]] = []  # the first genes outside the target, to budget
+        for walked in genes.along(strand, length):
             if len(nearest) >= budget:
                 break
-            if in_targets[k]:
+            if targets and _inside_targets(walked, targets):
                 continue
-            i = int(in_walk_order[k])
             # Read on the gene's own strand, so the same whichever strand the walk enters its contig on (#131)
-            relation = axis.relate(genes[i], start_site=self._start_site(contig, int(original_indices[i])))
+            relation = axis.relate(walked.gene.interval, start_site=walked.gene.start_site)
             if relation.context != Context.INSIDE:
-                nearest.append((i, relation))
+                nearest.append((walked.gene, relation))
         if self.max_distance is not None:
-            nearest = [(i, r) for i, r in nearest if r.distance_bp <= self.max_distance]
-        unclaimed = [(i, r) for i, r in nearest if (contig, int(original_indices[i])) not in claimed]
+            nearest = [(g, r) for g, r in nearest if r.distance_bp <= self.max_distance]
+        unclaimed = [(g, r) for g, r in nearest if g not in claimed]
         across_origin = contig == side.contig and contig in self.graph.circular
 
         found = []
-        for i, relation in unclaimed:
-            index = int(original_indices[i])
-            claimed.add((contig, index))
-            if across_origin and not _before_target(genes, i, side):
+        for gene, relation in unclaimed:
+            claimed.add(gene)
+            if across_origin and not _before_target(gene, side):
                 continue
-            found.append(FlankCandidate(contig, index, hops, relation))
+            found.append(FlankCandidate(gene, hops, relation))
         return found, len(unclaimed)
 
 
@@ -351,38 +327,18 @@ def _read_forward(strand: Strand) -> bool:
     return strand == Strand.FORWARD
 
 
-def _nearest_first(genes: IntervalBatch, side: _Side) -> np.ndarray:
+def _before_target(gene: GeneCall, side: _Side) -> bool:
     """
-    The genes on the target's own contig that reach past its end on this side, crossing it or wholly past it, nearest
-    first by their gap to it, a crossing gene's being 0. Genes are sorted by start, so walking backwards their ends are
-    unsorted wherever one gene nests another, and a search on them can miss or misplace a gene (#109): every gene is
-    checked instead. Genes the same gap away come in the order they lie along the walk.
-    """
-    starts, ends = genes.starts, genes.ends
-    if side.direction == -1:
-        reaching = np.flatnonzero(starts < side.boundary)[::-1]
-        gaps = np.maximum(0, side.boundary - ends[reaching])
-    else:
-        reaching = np.flatnonzero(ends > side.boundary)
-        gaps = np.maximum(0, starts[reaching] - side.boundary)
-    return reaching[np.argsort(gaps, kind='stable')]
-
-
-def _before_target(genes: IntervalBatch, i: int, side: _Side) -> bool:
-    """
-    Whether gene `i`, reached back on the target's own contig across a circular origin, lies wholly before the target
+    Whether `gene`, reached back on the target's own contig across a circular origin, lies wholly before the target
     in the walk's direction. Going any further round the circle would reach the target itself. On a circle with few
     genes, a gene can still flank the target on both sides.
     """
     if side.direction == 1:
-        return bool(genes.ends[i] <= side.target.start)
-    return bool(genes.starts[i] >= side.target.end)
+        return bool(gene.end <= side.target.start)
+    return bool(gene.start >= side.target.end)
 
 
-def _inside_targets(starts: np.ndarray, ends: np.ndarray, targets: WalkSpans) -> np.ndarray:
-    """Whether each gene from `starts` to `ends` lies at least half inside one of `targets`."""
-    lengths = np.maximum(1, ends - starts)
-    inside = np.zeros(len(starts), dtype=bool)
-    for t_start, t_end in targets:
-        inside |= np.minimum(ends, t_end) - np.maximum(starts, t_start) >= 0.5 * lengths
-    return inside
+def _inside_targets(gene: WalkGene, targets: WalkSpans) -> bool:
+    """Whether a gene, read along the walk, lies at least half inside one of `targets`."""
+    length = max(1, gene.end - gene.start)
+    return any(min(gene.end, t_end) - max(gene.start, t_start) >= 0.5 * length for t_start, t_end in targets)

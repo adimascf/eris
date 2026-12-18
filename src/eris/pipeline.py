@@ -13,15 +13,15 @@ from mappy import ThreadBuffer
 
 from pyfgs import GeneFinder, Model, Gene
 
-from eris.io import TargetDatabase, GenomeAssembly, gene_id
+from eris.io import TargetDatabase, GenomeAssembly
+from eris.genes import ContigGenes, GeneCall
 from eris.graph import AssemblyGraph, TopologyEngine
-from eris.flanks import FlankSearch, FlankCandidate, TargetSpan, BudgetRule
+from eris.flanks import FlankSearch, TargetSpan, BudgetRule
 from eris.hub import Hubs
 from eris.alignment import AlignmentBatch, AlignmentRecord, pooled_identity
-from eris.interval import IntervalBatch, Context, Strand
+from eris.interval import Context, Strand
 from eris.constants import FeatureType, Orientation, Effect, DEFAULT_MAX_FLANK_DISTANCE
-from eris.relation import Relation, StartSite
-from eris.start_site import read_start_site
+from eris.relation import Relation
 from eris.copy_number import CopyNumber, assign_copy_numbers
 from eris.locus_ends import Ends, LocusEnds
 
@@ -236,17 +236,15 @@ class LocusBuilder:
     It uses the TopologyEngine to resolve graph-spanning alignments and then
     identifies flanking and passenger genes for each identified locus.
     """
-    __slots__ = ('topology_engine', 'genome', 'target_feature_type', 'locus_tolerance', 'features',
-                 'gene_intervals', 'alignments', 'flank_search', 'hubs', 'overlap_gene_fraction', 'start_sites')
+    __slots__ = ('topology_engine', 'genome', 'target_feature_type', 'locus_tolerance', 'genes', 'alignments',
+                 'flank_search', 'hubs', 'overlap_gene_fraction')
 
     def __init__(self, topology_engine: 'TopologyEngine', genome: 'GenomeAssembly',
                  target_feature_type: FeatureType = FeatureType.CDS,
                  flank_budget: int = 3, locus_tolerance: int = 0,
-                 features: dict[str, list[GenomicFeature]] = None,
+                 genes: Optional[dict[str, ContigGenes]] = None,
                  max_flank_distance: Optional[int] = DEFAULT_MAX_FLANK_DISTANCE,
-                 gene_intervals: Optional[dict[str, IntervalBatch]] = None,
-                 overlap_gene_fraction: Optional[float] = None,
-                 start_sites: Optional[dict[str, list[StartSite]]] = None):
+                 overlap_gene_fraction: Optional[float] = None):
         """
         Initialize the LocusBuilder.
 
@@ -256,30 +254,25 @@ class LocusBuilder:
             target_feature_type: Classification for primary alignment targets.
             flank_budget: The maximum number of flank genes reported on each side of a locus.
             locus_tolerance: Alignments up to this many bp apart share a locus; at 0, only those on one IS copy do.
-            features: Dictionary of GenomicFeatures per contig.
+            genes: Each contig's gene calls. A flank, at any hop, whose frame runs open from its start site back to
+                a target end is disrupted (#126, #131).
             max_flank_distance: Max distance (bp) from the target to a flank, on its own contig or across the
                 graph; None for no limit.
-            gene_intervals: Each contig's genes as intervals sorted by start, indexing `features` by their original
-                indices.
             overlap_gene_fraction: A gene crossing a target end with at least this fraction of its length inside the
                 target is the target's own gene: a passenger is INSIDE it, not disrupted, and a flank is skipped as a
                 piece of the target without using up the flank budget (#102). None to leave every crossing gene
                 crossing.
-            start_sites: Each contig's genes' start sites, by their original indices: a flank, at any hop, whose
-                frame runs open from its start back to a target end is disrupted (#126, #131). None for no contig's.
         """
         self.topology_engine = topology_engine
         self.overlap_gene_fraction = overlap_gene_fraction
         self.genome = genome
         self.target_feature_type = target_feature_type
         self.locus_tolerance = locus_tolerance
-        self.features = features or {}
-        self.gene_intervals = gene_intervals or {}
-        self.start_sites = start_sites or {}
+        self.genes = genes or {}
         self.hubs = Hubs(topology_engine.graph)
         rule = BudgetRule.PER_BRANCH if self._collapse else BudgetRule.SHARED
-        self.flank_search = FlankSearch(topology_engine.graph, self.gene_intervals, flank_budget, max_flank_distance,
-                                        rule, overlap_gene_fraction, self._start_site)
+        self.flank_search = FlankSearch(topology_engine.graph, self.genes, flank_budget, max_flank_distance, rule,
+                                        overlap_gene_fraction)
 
     @property
     def _collapse(self) -> bool:
@@ -340,8 +333,8 @@ class LocusBuilder:
     def _add_flanks(self, locus: 'Locus', ends: Ends) -> None:
         """Searches for the flanks of a locus from its ends and adds them to it."""
         flanks = self.flank_search.search(ends.upstream, ends.downstream, branches=ends.branches)
-        locus.upstream_flanks.extend(self._flank(c) for c in flanks.upstream)
-        locus.downstream_flanks.extend(self._flank(c) for c in flanks.downstream)
+        locus.upstream_flanks.extend(_feature_relation(c.gene, c.hops, c.relation) for c in flanks.upstream)
+        locus.downstream_flanks.extend(_feature_relation(c.gene, c.hops, c.relation) for c in flanks.downstream)
 
     def _add_passengers(self, locus: 'Locus', span: TargetSpan) -> None:
         """
@@ -350,29 +343,12 @@ class LocusBuilder:
         Target bases that run on past the contig end count as inside for --overlap-gene-fraction (#102), though a gene
         there still crosses the end (#66).
         """
-        intervals = self.gene_intervals.get(span.contig)
-        if not intervals:
+        genes = self.genes.get(span.contig)
+        if not genes:
             return
         axis = span.axis(self.overlap_gene_fraction)
-        for idx in intervals.query(span.start, span.end):
-            index = int(intervals.original_indices[idx])
-            relation = axis.relate(intervals[idx])
-            _add_if_inside(locus, self._feature_relation(span.contig, index, 0, relation))
-
-    def _flank(self, candidate: FlankCandidate) -> FeatureRelation:
-        """The relation of a flank the flank search found to its target."""
-        return self._feature_relation(candidate.contig, candidate.gene_index, candidate.hops, candidate.relation)
-
-    def _feature_relation(self, contig: str, index: int, hops: int, relation: Relation) -> FeatureRelation:
-        """A relation of the gene with `index` on `contig`, reached across `hops` links, with its feature."""
-        return FeatureRelation(feature=self.features[contig][index], spatial=relation.context,
-                               distance_bp=relation.distance_bp, topological_dist=hops,
-                               orientation=relation.orientation, effect=relation.effect)
-
-    def _start_site(self, contig: str, index: int) -> Optional[StartSite]:
-        """The start site of the gene with `index` on `contig`, if it was read."""
-        sites = self.start_sites.get(contig)
-        return sites[index] if sites else None
+        for gene in genes.overlapping(span.start, span.end):
+            _add_if_inside(locus, _feature_relation(gene, 0, axis.relate(gene.interval)))
 
     def _build_local(self, contig: str, alignment_batch: 'AlignmentBatch', locus_ends: LocusEnds) -> list['Locus']:
         """
@@ -455,6 +431,14 @@ class LocusBuilder:
         return locus
 
 
+def _feature_relation(gene: GeneCall, hops: int, relation: Relation) -> FeatureRelation:
+    """A relation of `gene`, reached across `hops` links, with the feature the report names it by."""
+    feature = GenomicFeature(id=gene.id, type=FeatureType.CDS,
+                             segments=[LocationSegment(gene.contig, gene.start, gene.end, gene.strand)])
+    return FeatureRelation(feature=feature, spatial=relation.context, distance_bp=relation.distance_bp,
+                           topological_dist=hops, orientation=relation.orientation, effect=relation.effect)
+
+
 def _add_if_inside(locus: 'Locus', relation: FeatureRelation) -> None:
     """
     Adds a gene the passenger sweep found to a locus's passengers only if it lies inside the target. A gene crossing an
@@ -518,16 +502,17 @@ class Pipeline:
         self._gene_finder = None
 
     def _process_contig(self, contig: tuple[str, Seq]) -> tuple[
-        str, Optional[IntervalBatch], Optional[AlignmentBatch], list[GenomicFeature], list[Gene], list[StartSite]]:
+        str, Optional[ContigGenes], Optional[AlignmentBatch], list[Gene]]:
         """
         Worker function for processing a single contig (Mapping + Gene Calling). Each gene's start site is read here,
-        once, while the contig's sequence is at hand (#126).
+        once, while the contig's sequence is at hand (#126). Returns the contig's gene calls, None if it has none, its
+        target alignments, None if it has none, and the raw gene finder genes, for the gene files.
         """
 
         if not hasattr(self._THREAD_LOCAL, "buf"):
             self._THREAD_LOCAL.buf = ThreadBuffer()
 
-        gene_batch, aln_batch, features, genes, start_sites = None, None, [], [], []
+        contig_genes, aln_batch = None, None
         contig_id, contig_seq = contig
 
         if alns := list(self.target_db.aligner.map(str(contig_seq), buf=self._THREAD_LOCAL.buf)):
@@ -535,36 +520,17 @@ class Pipeline:
 
         sequence = bytes(contig_seq)
         if genes := self._gene_finder.find_genes(sequence):
-            num_genes = len(genes)
-            starts = np.empty(num_genes, dtype=np.int32)
-            ends = np.empty(num_genes, dtype=np.int32)
-            strands = np.empty(num_genes, dtype=np.int8)
+            contig_genes = ContigGenes.from_records(contig_id, genes, sequence)
 
-            for i, g in enumerate(genes):
-                starts[i] = g.start
-                ends[i] = g.end
-                strands[i] = g.strand
-                features.append(GenomicFeature(
-                    id=gene_id(contig_id, g),
-                    type=FeatureType.CDS,
-                    segments=[LocationSegment(contig_id, g.start, g.end, Strand(g.strand))]
-                ))
-                start_sites.append(read_start_site(sequence, g.start, g.end, Strand(g.strand)))
-
-            gene_batch = IntervalBatch(starts=starts, ends=ends, strands=strands,
-                                       original_indices=np.arange(num_genes, dtype=np.int32)).sort()
-
-        return contig_id, gene_batch, aln_batch, features, genes, start_sites
+        return contig_id, contig_genes, aln_batch, genes
 
     def __call__(self, genome: 'GenomeAssembly', out: Optional[Any] = None) -> Iterable['Locus']:
         """Runs the full pipeline on a genome assembly."""
-        alignments, gene_intervals, gene_features, start_sites = {}, {}, {}, {}
+        alignments, contig_genes = {}, {}
 
-        for contig_id, g_batch, a_batch, features, genes, sites in self._executor.map(self._process_contig, genome):
-            if g_batch:
-                gene_intervals[contig_id] = g_batch
-                gene_features[contig_id] = features
-                start_sites[contig_id] = sites
+        for contig_id, c_genes, a_batch, genes in self._executor.map(self._process_contig, genome):
+            if c_genes:
+                contig_genes[contig_id] = c_genes
                 if out:
                     out.write_global_genes(contig_id, bytes(genome[contig_id]), genes)
             if a_batch:
@@ -578,11 +544,9 @@ class Pipeline:
             target_feature_type=self.target_db.feature_type,
             flank_budget=self.flank_budget,
             locus_tolerance=self.locus_tolerance,
-            features=gene_features,
+            genes=contig_genes,
             max_flank_distance=self.max_flank_distance,
-            gene_intervals=gene_intervals,
             overlap_gene_fraction=self.overlap_gene_fraction,
-            start_sites=start_sites,
         )
 
         loci = builder.assemble(alignments, min_coverage=self.min_coverage, min_identity=self.min_identity)
