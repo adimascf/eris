@@ -16,7 +16,7 @@ from pyfgs import GeneFinder, Model, Gene
 from eris.io import TargetDatabase, GenomeAssembly
 from eris.genes import ContigGenes, GeneCall
 from eris.graph import AssemblyGraph, TopologyEngine
-from eris.flanks import FlankSearch, TargetSpan, BudgetRule
+from eris.flanks import FlankSearch, BudgetRule
 from eris.hub import Hubs
 from eris.alignment import AlignmentBatch, AlignmentRecord, pooled_identity
 from eris.interval import Context, Strand
@@ -236,8 +236,8 @@ class LocusBuilder:
     It uses the TopologyEngine to resolve graph-spanning alignments and then
     identifies flanking and passenger genes for each identified locus.
     """
-    __slots__ = ('topology_engine', 'genome', 'target_feature_type', 'locus_tolerance', 'genes', 'alignments',
-                 'flank_search', 'hubs', 'overlap_gene_fraction')
+    __slots__ = ('topology_engine', 'genome', 'target_feature_type', 'locus_tolerance', 'alignments',
+                 'flank_search', 'hubs')
 
     def __init__(self, topology_engine: 'TopologyEngine', genome: 'GenomeAssembly',
                  target_feature_type: FeatureType = FeatureType.CDS,
@@ -264,14 +264,12 @@ class LocusBuilder:
                 crossing.
         """
         self.topology_engine = topology_engine
-        self.overlap_gene_fraction = overlap_gene_fraction
         self.genome = genome
         self.target_feature_type = target_feature_type
         self.locus_tolerance = locus_tolerance
-        self.genes = genes or {}
         self.hubs = Hubs(topology_engine.graph)
         rule = BudgetRule.PER_BRANCH if self._collapse else BudgetRule.SHARED
-        self.flank_search = FlankSearch(topology_engine.graph, self.genes, flank_budget, max_flank_distance, rule,
+        self.flank_search = FlankSearch(topology_engine.graph, genes or {}, flank_budget, max_flank_distance, rule,
                                         overlap_gene_fraction)
 
     @property
@@ -330,25 +328,12 @@ class LocusBuilder:
             return sum(f.q_end - f.q_start for f in path if f.idx != -1), pooled_identity(path)
         return [max((paths[i] for i in members), key=aligned_bases) for _, members in groups]
 
-    def _add_flanks(self, locus: 'Locus', ends: Ends) -> None:
-        """Searches for the flanks of a locus from its ends and adds them to it."""
-        flanks = self.flank_search.search(ends.upstream, ends.downstream, branches=ends.branches)
-        locus.upstream_flanks.extend(_feature_relation(c.gene, c.hops, c.relation) for c in flanks.upstream)
-        locus.downstream_flanks.extend(_feature_relation(c.gene, c.hops, c.relation) for c in flanks.downstream)
-
-    def _add_passengers(self, locus: 'Locus', span: TargetSpan) -> None:
-        """
-        Adds to a locus's passengers the genes inside its target on the contig of `span`, one piece of the target. A
-        junction where a stitched target runs on into its next piece is no end, so a gene crossing it is inside (#101).
-        Target bases that run on past the contig end count as inside for --overlap-gene-fraction (#102), though a gene
-        there still crosses the end (#66).
-        """
-        genes = self.genes.get(span.contig)
-        if not genes:
-            return
-        axis = span.axis(self.overlap_gene_fraction)
-        for gene in genes.overlapping(span.start, span.end):
-            _add_if_inside(locus, _feature_relation(gene, 0, axis.relate(gene.interval)))
+    def _add_context(self, locus: 'Locus', ends: Ends) -> None:
+        """Searches for the genomic context of a locus from its ends, its passengers and flanks, and adds it to it."""
+        context = self.flank_search.search(ends)
+        locus.passengers.extend(_feature_relation(*g) for g in context.passengers)
+        locus.upstream_flanks.extend(_feature_relation(*g) for g in context.upstream)
+        locus.downstream_flanks.extend(_feature_relation(*g) for g in context.downstream)
 
     def _build_local(self, contig: str, alignment_batch: 'AlignmentBatch', locus_ends: LocusEnds) -> list['Locus']:
         """
@@ -375,8 +360,7 @@ class LocusBuilder:
                 fractional_depth=1.0 if self.genome.has_depth else None
             )
 
-            self._add_passengers(locus, span)
-            self._add_flanks(locus, ends)
+            self._add_context(locus, ends)
 
             loci.append(locus)
 
@@ -416,17 +400,9 @@ class LocusBuilder:
             fractional_depth=metric_val  # Holds either frac_depth or copy_number; NEW: Assign it to the Locus
         )
 
-        # 2. FLANKS: upstream from the first fragment, downstream from the last
-        ends = locus_ends.stitched(fragments)
-        self._add_flanks(locus, ends)
-
-        # 3. INSIDE PASSENGERS (Sweep across ALL fragments, including unaligned synthetic bubbles). A stitched path has
-        # at least two fragments, and only the start of the first and the end of the last, along the path, are target
-        # ends, which `ends` carries; the others are junctions where the target runs on into its next piece (#101)
-        middle = [TargetSpan(f.t_name, f.t_start, f.t_end, Strand(f.strand), upstream_junction=True,
-                             downstream_junction=True) for f in fragments[1:-1]]
-        for span in [ends.upstream, *middle, ends.downstream]:
-            self._add_passengers(locus, span)
+        # 2. CONTEXT: passengers across ALL fragments, including unaligned synthetic bubbles; flanks upstream from the
+        # first fragment, downstream from the last
+        self._add_context(locus, locus_ends.stitched(fragments))
 
         return locus
 
@@ -437,15 +413,6 @@ def _feature_relation(gene: GeneCall, hops: int, relation: Relation) -> FeatureR
                              segments=[LocationSegment(gene.contig, gene.start, gene.end, gene.strand)])
     return FeatureRelation(feature=feature, spatial=relation.context, distance_bp=relation.distance_bp,
                            topological_dist=hops, orientation=relation.orientation, effect=relation.effect)
-
-
-def _add_if_inside(locus: 'Locus', relation: FeatureRelation) -> None:
-    """
-    Adds a gene the passenger sweep found to a locus's passengers only if it lies inside the target. A gene crossing an
-    outer end of the target is a flank on the side it sticks out of, which the flank search reports (#109).
-    """
-    if relation.spatial == Context.INSIDE:
-        locus.passengers.append(relation)
 
 
 class Pipeline:

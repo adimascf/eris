@@ -4,6 +4,7 @@ from contig_genes import contig_genes, index_of
 from eris.constants import Context, Effect, Orientation, Strand
 from eris.flanks import Branch, BudgetRule, FlankSearch, HubBranches, TargetSpan
 from eris.graph import AssemblyGraph, Edge, circular_contigs
+from eris.locus_ends import Ends
 from eris.relation import StartSite
 
 PER_BRANCH, SHARED = BudgetRule.PER_BRANCH, BudgetRule.SHARED
@@ -21,6 +22,12 @@ def _search(lengths, edges, genes, budget=1, rule=SHARED, max_distance=None, ove
     return FlankSearch(graph, contig_genes(genes, start_sites), budget, max_distance, rule, overlap_gene_fraction)
 
 
+def _ends(*pieces, branches=None):
+    """The ends of a target in `pieces`, in path order: a local target is one piece, a stitched one runs on from its
+    first piece to its last."""
+    return Ends(pieces[0], pieces[-1], pieces, branches)
+
+
 def _found(candidates):
     """(contig, gene index, gap, hops) of each candidate, in order."""
     return [(c.gene.contig, index_of(c.gene), c.relation.distance_bp, c.hops) for c in candidates]
@@ -32,14 +39,14 @@ def _contexts(candidates):
 
 def test_a_target_span_needs_a_strand():
     with pytest.raises(ValueError, match="strand"):
-        _search({"ctgA": 1000}, [], {}).search(TargetSpan("ctgA", 100, 200, Strand.UNSTRANDED))
+        _search({"ctgA": 1000}, [], {}).search(_ends(TargetSpan("ctgA", 100, 200, Strand.UNSTRANDED)))
 
 
 # The target's own contig (hop 0) -------------------------------------------------------------------------------------
 def test_hop_0_flanks_come_nearest_first_up_to_the_budget():
     search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 200), (300, 400), (1500, 1600), (1700, 1800)]}, budget=2)
 
-    flanks = search.search(TargetSpan("ctgA", 1000, 1200, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 1000, 1200, F)))
 
     assert _found(flanks.upstream) == [("ctgA", 1, 600, 0), ("ctgA", 0, 800, 0)]
     assert _found(flanks.downstream) == [("ctgA", 2, 300, 0), ("ctgA", 3, 500, 0)]
@@ -48,7 +55,7 @@ def test_hop_0_flanks_come_nearest_first_up_to_the_budget():
 def test_a_target_read_backwards_has_its_upstream_past_its_end():
     search = _search({"ctgA": 5000}, [], {"ctgA": [(300, 400), (1500, 1600)]})
 
-    flanks = search.search(TargetSpan("ctgA", 1000, 1200, R))
+    flanks = search.search(_ends(TargetSpan("ctgA", 1000, 1200, R)))
 
     assert _found(flanks.upstream) == [("ctgA", 1, 300, 0)]
     assert _found(flanks.downstream) == [("ctgA", 0, 600, 0)]
@@ -58,7 +65,7 @@ def test_a_target_read_backwards_has_its_upstream_past_its_end():
 def test_hop_0_flanks_take_their_context_from_interval_relate(strand):
     search = _search({"ctgA": 5000}, [], {"ctgA": [(300, 400), (1500, 1600)]})
 
-    flanks = search.search(TargetSpan("ctgA", 1000, 1200, strand))
+    flanks = search.search(_ends(TargetSpan("ctgA", 1000, 1200, strand)))
 
     assert [c.relation.context for c in flanks.upstream + flanks.downstream] == [Context.UPSTREAM,
                                                                                  Context.DOWNSTREAM]
@@ -70,7 +77,7 @@ def test_a_hop_0_gene_over_the_whole_target_is_a_flank_upstream_only(strand):
     # gene ends unsorted, yet both are found nearest first
     search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 900), (200, 300), (700, 800)]}, budget=2)
 
-    flanks = search.search(TargetSpan("ctgA", 500, 600, strand))
+    flanks = search.search(_ends(TargetSpan("ctgA", 500, 600, strand)))
 
     past = (Context.UPSTREAM, 200) if strand == F else (Context.UPSTREAM, 100)
     assert _contexts(flanks.upstream) == [("ctgA", Context.OVERLAPPING, 0), ("ctgA", *past)]
@@ -82,7 +89,7 @@ def test_a_hop_0_gene_over_the_whole_target_is_a_flank_downstream_when_the_upstr
     # one slot; the gene from 300 to 700 is then reported downstream, not lost (#109)
     search = _search({"ctgA": 5000}, [], {"ctgA": [(300, 700), (350, 450)]})
 
-    flanks = search.search(TargetSpan("ctgA", 400, 600, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 400, 600, F)))
 
     assert [(index_of(c.gene), c.relation.context) for c in flanks.upstream + flanks.downstream] == [
         (1, Context.OVERLAPPING_START), (0, Context.OVERLAPPING)]
@@ -96,7 +103,7 @@ def test_a_hop_0_gene_crossing_a_target_end_is_the_nearest_flank_on_the_side_it_
     # The gene from 450 to 550 crosses the start at 500, the gene from 950 to 1050 the end at 1000 (#109)
     search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 200), (450, 550), (950, 1050), (1300, 1400)]})
 
-    flanks = search.search(TargetSpan("ctgA", 500, 1000, strand))
+    flanks = search.search(_ends(TargetSpan("ctgA", 500, 1000, strand)))
 
     crossing = 1 if (strand == F) == (side == "upstream") else 2
     assert [(index_of(c.gene), c.relation.context, c.relation.distance_bp) for c in getattr(flanks, side)] == [
@@ -109,7 +116,7 @@ def test_a_hop_0_crossing_gene_counts_the_target_run_on_past_the_contig_end_as_i
     # the contig start, as the passenger sweep counts them (#109): then it is a piece of the target, not a flank
     search = _search({"ctgA": 5000}, [], {"ctgA": [(5, 60)]}, overlap_gene_fraction=0.9)
 
-    flanks = search.search(TargetSpan("ctgA", 30, 330, F, beyond_upstream=beyond))
+    flanks = search.search(_ends(TargetSpan("ctgA", 30, 330, F, beyond_upstream=beyond)))
 
     assert _contexts(flanks.upstream) == ([] if inside else [("ctgA", Context.OVERLAPPING_START, 0)])
 
@@ -120,7 +127,7 @@ def test_a_flank_on_the_targets_own_contig_is_reported_only_within_the_max_flank
     # The gene is 500 bp from the target on either side
     search = _search({"ctgA": 10000}, [], {"ctgA": [gene]}, max_distance=limit)
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
 
     assert _found(getattr(flanks, side)) == ([("ctgA", 0, 500, 0)] if reported else [])
 
@@ -130,7 +137,7 @@ def test_upstream_hop_0_finds_every_gene_nearest_first_when_overlapping_genes_le
     # follow by their gap to it (#109)
     search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 300), (200, 1100), (350, 400)]}, budget=3)
 
-    flanks = search.search(TargetSpan("ctgA", 1000, 1200, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 1000, 1200, F)))
 
     assert _found(flanks.upstream) == [("ctgA", 1, 0, 0), ("ctgA", 2, 600, 0), ("ctgA", 0, 700, 0)]
 
@@ -140,7 +147,7 @@ def test_quirk_a_hop_0_gap_is_measured_from_the_target_span_not_where_the_target
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)],
                      {"ctgA": [(997, 1000)], "ctgB": [(500, 800)]})
 
-    flanks = search.search(TargetSpan("ctgA", 695, 995, F, beyond_downstream=200))
+    flanks = search.search(_ends(TargetSpan("ctgA", 695, 995, F, beyond_downstream=200)))
 
     assert _found(flanks.downstream) == [("ctgA", 0, 2, 0)]
 
@@ -155,7 +162,7 @@ def test_a_hop_0_flank_is_not_judged_against_a_stitched_pieces_junction(strand, 
     # The gene from 600 to 980 crosses the outer end and the junction at 950, which is no target end (#101)
     search = _search({"ctgA": 1000}, [], {"ctgA": [(600, 980)]})
 
-    flanks = search.search(TargetSpan("ctgA", 700, 950, strand, **{junction: True}))
+    flanks = search.search(_ends(TargetSpan("ctgA", 700, 950, strand, **{junction: True})))
 
     assert [(c.relation.context, c.relation.effect) for c in getattr(flanks, side)] == [(context, Effect.DISRUPTED)]
 
@@ -166,7 +173,7 @@ def test_downstream_flank_across_a_link_counts_the_overlap_once():
     # sequence
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)], {"ctgB": [(300, 600)]})
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
 
     assert _found(flanks.downstream) == [("ctgB", 0, 200, 1)]
 
@@ -176,7 +183,7 @@ def test_upstream_flank_across_a_link_entered_backwards_counts_the_overlap_once(
     # ctgB's 900, so the gene ending at 600 on ctgB is 300 bp before the target at ctgA's start
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgB", F, "ctgA", F, overlap=100)], {"ctgB": [(300, 600)]})
 
-    flanks = search.search(TargetSpan("ctgA", 0, 200, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 0, 200, F)))
 
     assert _found(flanks.upstream) == [("ctgB", 0, 300, 1)]
 
@@ -196,7 +203,7 @@ def test_a_flank_across_a_link_is_oriented_against_the_target_as_the_walk_reads_
     exit_strand = F if (side == "downstream") == (target == F) else R
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", exit_strand, "ctgB", entry)], {"ctgB": [(300, 600)]})
 
-    flanks = search.search(TargetSpan("ctgA", 400, 600, target))
+    flanks = search.search(_ends(TargetSpan("ctgA", 400, 600, target)))
 
     assert [(c.gene.contig, c.hops, c.relation.orientation) for c in getattr(flanks, side)] == [
         ("ctgB", 1, orientation)]
@@ -209,7 +216,7 @@ def test_flank_two_links_away_counts_each_overlap_once():
                      [Edge("ctgA", F, "ctgB", F, overlap=100), Edge("ctgB", F, "ctgC", F, overlap=50)],
                      {"ctgC": [(200, 400)]})
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
 
     assert _found(flanks.downstream) == [("ctgC", 0, 550, 2)]
 
@@ -224,7 +231,7 @@ def test_a_gene_on_the_next_contig_that_runs_back_into_the_target_end_overlaps_i
     # 'ctgA+ -> ctgB+' share 100 bp, so ctgB's gene at 30 sits at ctgA's 930, 70 bp inside the target ending at 1000
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)], {"ctgB": [(30, 600)]})
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, strand))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, strand)))
 
     assert _contexts(getattr(flanks, side)) == [("ctgB", context, 0)]
 
@@ -237,7 +244,7 @@ def test_a_gene_on_the_previous_contig_that_runs_into_the_target_start_overlaps_
     # 'ctgB+ -> ctgA+' share 100 bp, so ctgA starts at ctgB's 900 and ctgB's gene ending at 970 runs 70 bp into it
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgB", F, "ctgA", F, overlap=100)], {"ctgB": [(300, 970)]})
 
-    flanks = search.search(TargetSpan("ctgA", 0, 200, strand))
+    flanks = search.search(_ends(TargetSpan("ctgA", 0, 200, strand)))
 
     assert _contexts(getattr(flanks, side)) == [("ctgB", context, 0)]
 
@@ -249,7 +256,7 @@ def test_a_flank_across_a_link_is_measured_from_where_the_target_ends_past_the_c
     # target's end 200 bp further on
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)], {"ctgB": [(500, 800)]})
 
-    flanks = search.search(TargetSpan("ctgA", 695, 995, strand, **{beyond: 200}))
+    flanks = search.search(_ends(TargetSpan("ctgA", 695, 995, strand, **{beyond: 200})))
 
     assert _found(getattr(flanks, side)) == [("ctgB", 0, 205, 1)]
 
@@ -262,7 +269,7 @@ def test_a_gene_wholly_inside_the_target_past_the_contig_end_is_not_a_flank_and_
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)],
                      {"ctgB": [(50, 250), (500, 800)]})
 
-    flanks = search.search(TargetSpan("ctgA", 695, 995, strand, **{beyond: 200}))
+    flanks = search.search(_ends(TargetSpan("ctgA", 695, 995, strand, **{beyond: 200})))
 
     assert _found(getattr(flanks, side)) == [("ctgB", 1, 205, 1)]
 
@@ -276,7 +283,7 @@ def test_a_gene_starting_inside_the_target_past_the_contig_end_and_ending_outsid
     # The target ends at ctgB's 295, so the gene from 250 to 600 crosses its end
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)], {"ctgB": [(250, 600)]})
 
-    flanks = search.search(TargetSpan("ctgA", 695, 995, strand, **{beyond: 200}))
+    flanks = search.search(_ends(TargetSpan("ctgA", 695, 995, strand, **{beyond: 200})))
 
     assert _contexts(getattr(flanks, side)) == [("ctgB", context, 0)]
 
@@ -288,7 +295,7 @@ def test_a_gene_wholly_inside_the_target_is_not_claimed_so_the_other_side_still_
     edges = [Edge("ctgA", F, "ctgB", F, overlap=100), Edge("ctgB", F, "ctgA", F, overlap=100)]
     search = _search({"ctgA": 1000, "ctgB": 1000}, edges, {"ctgB": [(920, 980)]})
 
-    flanks = search.search(TargetSpan("ctgA", 0, 900, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 0, 900, F)))
 
     assert _found(flanks.upstream) == []
     assert _found(flanks.downstream) == [("ctgB", 0, 920, 1)]
@@ -302,7 +309,7 @@ def test_a_flank_across_links_is_reported_only_within_the_max_flank_distance(rul
                      [Edge("ctgA", F, "ctgB", F, overlap=100), Edge("ctgB", F, "ctgC", F, overlap=50)],
                      {"ctgC": [(200, 400)]}, rule=rule, max_distance=limit)
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
 
     assert _found(flanks.downstream) == ([("ctgC", 0, 550, 2)] if reported else [])
 
@@ -314,7 +321,7 @@ def test_an_upstream_flank_across_a_link_entered_backwards_is_reported_only_with
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgB", F, "ctgA", F, overlap=100)], {"ctgB": [(300, 600)]},
                      max_distance=limit)
 
-    flanks = search.search(TargetSpan("ctgA", 0, 200, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 0, 200, F)))
 
     assert _found(flanks.upstream) == ([("ctgB", 0, 300, 1)] if reported else [])
 
@@ -325,7 +332,7 @@ def test_a_gene_beyond_the_max_flank_distance_does_not_use_up_the_flank_budget()
                      [Edge("ctgA", F, "ctgFar", F), Edge("ctgA", F, "ctgNear", F)],
                      {"ctgFar": [(4000, 4300)], "ctgNear": [(100, 400)]}, max_distance=1000)
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
 
     assert _found(flanks.downstream) == [("ctgNear", 0, 100, 1)]
 
@@ -337,7 +344,7 @@ def test_quirk_a_link_past_the_max_flank_distance_is_not_marked_visited():
                       Edge("ctgP", F, "ctgX", F), Edge("ctgQ", F, "ctgX", F)],
                      {"ctgX": [(100, 400)]}, max_distance=1000)
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
 
     assert _found(flanks.downstream) == [("ctgX", 0, 200, 2)]
 
@@ -348,7 +355,7 @@ def _collapsed_repeat(rule):
     lengths = {"is": 1000, **{f"{side}{i}": 3000 for side in "ud" for i in range(3)}}
     edges = [Edge(f"u{i}", F, "is", F) for i in range(3)] + [Edge("is", F, f"d{i}", F) for i in range(3)]
     genes = {ctg: [(0, 900), (1000, 1900), (2000, 2900)] for ctg in lengths if ctg != "is"}
-    return _search(lengths, edges, genes, rule=rule).search(TargetSpan("is", 0, 1000, F))
+    return _search(lengths, edges, genes, rule=rule).search(_ends(TargetSpan("is", 0, 1000, F)))
 
 
 def test_per_branch_gives_each_copy_of_a_collapsed_repeat_its_own_flank_budget():
@@ -372,7 +379,7 @@ def _siblings_and_a_child(rule):
                      [Edge("ctgA", F, "ctgP", F), Edge("ctgA", F, "ctgQ", F), Edge("ctgP", F, "ctgR", F)],
                      {"ctgP": [(100, 200)], "ctgQ": [(100, 200), (300, 400)], "ctgR": [(100, 200)]},
                      budget=2, rule=rule)
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
     return [(c.gene.contig, index_of(c.gene), c.hops) for c in flanks.downstream]
 
 
@@ -390,7 +397,7 @@ def test_a_gene_left_on_the_targets_own_contig_spends_the_budget_before_the_grap
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F)],
                      {"ctgA": [(900, 950)], "ctgB": [(100, 200)]})
 
-    flanks = search.search(TargetSpan("ctgA", 600, 800, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 600, 800, F)))
 
     assert _found(flanks.downstream) == [("ctgA", 0, 100, 0)]
 
@@ -402,7 +409,7 @@ def test_a_gene_two_branches_of_one_locus_reach_is_reported_once(rule):
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F), Edge("ctgA", F, "ctgB", R)],
                      {"ctgB": [(300, 600)]}, rule=rule)
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
 
     assert [(c.gene.contig, index_of(c.gene)) for c in flanks.downstream] == [("ctgB", 0)]
 
@@ -413,7 +420,7 @@ def test_two_loci_whose_walks_reach_the_same_gene_both_report_it():
                      [Edge("ctgA", F, "ctgC", F), Edge("ctgB", F, "ctgC", F)], {"ctgC": [(300, 600)]})
 
     for contig in ("ctgA", "ctgB", "ctgA"):
-        assert _found(search.search(TargetSpan(contig, 800, 1000, F)).downstream) == [("ctgC", 0, 300, 1)]
+        assert _found(search.search(_ends(TargetSpan(contig, 800, 1000, F))).downstream) == [("ctgC", 0, 300, 1)]
 
 
 def test_quirk_a_claimed_gene_still_takes_a_slot_of_the_flank_budget():
@@ -422,7 +429,7 @@ def test_quirk_a_claimed_gene_still_takes_a_slot_of_the_flank_budget():
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F), Edge("ctgB", R, "ctgA", F)],
                      {"ctgB": [(100, 200), (300, 400)]})
 
-    flanks = search.search(TargetSpan("ctgA", 400, 600, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 400, 600, F)))
 
     assert _found(flanks.upstream) == [("ctgB", 0, 500, 1)]
     assert flanks.downstream == []
@@ -435,14 +442,14 @@ def _circle(length, genes, overlap=0, **search_args):
 
 
 def test_a_gene_just_past_the_origin_flanks_a_target_at_the_end_of_a_circular_contig():
-    flanks = _circle(10000, [(300, 600), (5000, 5500)]).search(TargetSpan("chrom", 9800, 10000, F))
+    flanks = _circle(10000, [(300, 600), (5000, 5500)]).search(_ends(TargetSpan("chrom", 9800, 10000, F)))
 
     assert _found(flanks.downstream) == [("chrom", 0, 300, 1)]
     assert _found(flanks.upstream) == [("chrom", 1, 4300, 0)]
 
 
 def test_a_gene_just_before_the_origin_flanks_a_target_at_the_start_of_a_circular_contig():
-    flanks = _circle(10000, [(300, 600), (5000, 5500)]).search(TargetSpan("chrom", 0, 200, F))
+    flanks = _circle(10000, [(300, 600), (5000, 5500)]).search(_ends(TargetSpan("chrom", 0, 200, F)))
 
     assert _found(flanks.upstream) == [("chrom", 1, 4500, 1)]
     assert _found(flanks.downstream) == [("chrom", 0, 100, 0)]
@@ -450,14 +457,14 @@ def test_a_gene_just_before_the_origin_flanks_a_target_at_the_start_of_a_circula
 
 @pytest.mark.parametrize("limit, reported", [(299, False), (300, True)])
 def test_a_flank_across_the_origin_is_reported_only_within_the_max_flank_distance(limit, reported):
-    flanks = _circle(10000, [(300, 600), (5000, 5500)], max_distance=limit).search(TargetSpan("chrom", 9800, 10000, F))
+    flanks = _circle(10000, [(300, 600), (5000, 5500)], max_distance=limit).search(_ends(TargetSpan("chrom", 9800, 10000, F)))
 
     assert _found(flanks.downstream) == ([("chrom", 0, 300, 1)] if reported else [])
 
 
 def test_a_flank_across_the_origin_counts_the_self_link_overlap_once():
     # The contig's last 100 bp repeat its first 100 bp, so the gene at 300 sits 200 bp past the contig's end
-    flanks = _circle(10000, [(300, 600), (5000, 5500)], overlap=100).search(TargetSpan("chrom", 9800, 10000, F))
+    flanks = _circle(10000, [(300, 600), (5000, 5500)], overlap=100).search(_ends(TargetSpan("chrom", 9800, 10000, F)))
 
     assert _found(flanks.downstream) == [("chrom", 0, 200, 1)]
 
@@ -465,14 +472,14 @@ def test_a_flank_across_the_origin_counts_the_self_link_overlap_once():
 def test_a_walk_across_the_origin_stops_before_the_target_it_started_from():
     # The only gene carries the target, so it is a hop-0 flank crossing both its ends, reported upstream only (#109),
     # and going round the circle finds it on neither side again
-    flanks = _circle(3000, [(1000, 2000)], budget=3).search(TargetSpan("chrom", 1200, 1500, F))
+    flanks = _circle(3000, [(1000, 2000)], budget=3).search(_ends(TargetSpan("chrom", 1200, 1500, F)))
 
     assert _found(flanks.upstream) == [("chrom", 0, 0, 0)]
     assert flanks.downstream == []
 
 
 def test_quirk_a_hop_0_gene_is_never_claimed_so_flanks_both_sides_of_a_small_circle():
-    flanks = _circle(3000, [(2000, 2500)]).search(TargetSpan("chrom", 500, 700, F))
+    flanks = _circle(3000, [(2000, 2500)]).search(_ends(TargetSpan("chrom", 500, 700, F)))
 
     assert _found(flanks.downstream) == [("chrom", 0, 1300, 0)]
     assert _found(flanks.upstream) == [("chrom", 0, 1000, 1)]
@@ -482,7 +489,7 @@ def test_quirk_a_gene_reached_back_across_the_origin_is_claimed_even_when_droppe
     # The target is on '-', so upstream, searched first, reads chrom forwards: it finds both genes at hop 0, then wraps
     # round and charges gene 0 to its last budget slot before dropping it, as it lies past the target. Downstream,
     # wrapping the other way, then skips gene 0 as claimed
-    flanks = _circle(10000, [(1000, 1500), (3000, 3500)], budget=3).search(TargetSpan("chrom", 500, 700, R))
+    flanks = _circle(10000, [(1000, 1500), (3000, 3500)], budget=3).search(_ends(TargetSpan("chrom", 500, 700, R)))
 
     assert _found(flanks.upstream) == [("chrom", 0, 300, 0), ("chrom", 1, 2300, 0)]
     assert _found(flanks.downstream) == [("chrom", 1, 7000, 1)]
@@ -493,7 +500,7 @@ def test_a_self_link_beside_other_links_is_not_walked_as_an_origin():
     search = _search({"rep": 2000, "ctgA": 5000}, [Edge("rep", F, "rep", F), Edge("ctgA", F, "rep", F)],
                      {"rep": [(100, 400)]})
 
-    flanks = search.search(TargetSpan("rep", 1800, 2000, F))
+    flanks = search.search(_ends(TargetSpan("rep", 1800, 2000, F)))
 
     assert flanks.downstream == []
 
@@ -520,7 +527,7 @@ def test_each_hub_branch_is_walked_from_the_hubs_edge_with_the_full_budget_after
     # at 750, 250 bp in. Upstream, a2's gene ends 400 bp before the hub
     search = _search(_HUB_LENGTHS, _HUB_EDGES, _HUB_GENES, rule=PER_BRANCH)
 
-    flanks = search.search(_FIRST, _LAST, branches=_branches())
+    flanks = search.search(_ends(_FIRST, _LAST, branches=_branches()))
 
     assert _found(flanks.downstream) == [("b1", 0, 200, 0), ("b2", 0, 200, 1), ("b3", 0, 250, 1)]
     assert _found(flanks.upstream) == [("a1", 0, 200, 0), ("a2", 0, 400, 1)]
@@ -529,7 +536,7 @@ def test_each_hub_branch_is_walked_from_the_hubs_edge_with_the_full_budget_after
 def test_a_hub_branch_is_measured_from_where_the_target_its_copy_carries_onto_it_ends():
     search = _search(_HUB_LENGTHS, _HUB_EDGES, _HUB_GENES, rule=PER_BRANCH)
 
-    flanks = search.search(_FIRST, _LAST, branches=_branches(carried=100))
+    flanks = search.search(_ends(_FIRST, _LAST, branches=_branches(carried=100)))
 
     assert ("b2", 0, 100, 1) in _found(flanks.downstream)
 
@@ -543,7 +550,7 @@ def test_a_gene_wholly_inside_the_target_a_hub_branch_carries_is_not_a_flank_and
     branches = HubBranches(downstream=(Branch(Edge("hub", F, "b2", F, overlap=100), 300),
                                        Branch(Edge("hub", F, "b3", R), 200)))
 
-    flanks = search.search(_FIRST, _LAST, branches=branches)
+    flanks = search.search(_ends(_FIRST, _LAST, branches=branches))
 
     assert _found(flanks.downstream) == [("b1", 0, 200, 0), ("b2", 1, 100, 1), ("b3", 0, 50, 1)]
 
@@ -551,7 +558,7 @@ def test_a_gene_wholly_inside_the_target_a_hub_branch_carries_is_not_a_flank_and
 def test_a_search_never_enters_a_blocked_contig():
     search = _search(_HUB_LENGTHS, _HUB_EDGES, _HUB_GENES, rule=PER_BRANCH)
 
-    flanks = search.search(_FIRST, _LAST, branches=_branches(blocked=frozenset({"b2", "a2"})))
+    flanks = search.search(_ends(_FIRST, _LAST, branches=_branches(blocked=frozenset({"b2", "a2"}))))
 
     assert _found(flanks.downstream) == [("b1", 0, 200, 0), ("b3", 0, 250, 1)]
     assert _found(flanks.upstream) == [("a1", 0, 200, 0)]
@@ -560,7 +567,7 @@ def test_a_search_never_enters_a_blocked_contig():
 def test_without_a_hub_a_stitched_locus_is_searched_only_from_its_ends():
     search = _search(_HUB_LENGTHS, _HUB_EDGES, _HUB_GENES)
 
-    flanks = search.search(_FIRST, _LAST)
+    flanks = search.search(_ends(_FIRST, _LAST))
 
     assert _found(flanks.downstream) == [("b1", 0, 200, 0)]
     assert _found(flanks.upstream) == [("a1", 0, 200, 0)]
@@ -573,7 +580,7 @@ def _middle_branch_search(stub_genes, targets, stub_strand=F, budget=1):
     edges = _HUB_EDGES + [Edge("mid", F, "stub", stub_strand, overlap=100), Edge("stub", stub_strand, "next", F)]
     search = _search(lengths, edges, {"stub": stub_genes, "next": [(0, 100)]}, budget=budget, rule=PER_BRANCH)
     branch = Branch(Edge("mid", F, "stub", stub_strand, overlap=100), targets=targets)
-    return search.search(_FIRST, _LAST, branches=HubBranches(downstream=(branch,))).downstream
+    return search.search(_ends(_FIRST, _LAST, branches=HubBranches(downstream=(branch,)))).downstream
 
 
 def _stub_found(candidates):
@@ -623,7 +630,7 @@ def test_a_gene_across_a_link_at_least_the_overlap_gene_fraction_inside_the_targ
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)],
                      {"ctgB": [(30, 130), (500, 800)]}, overlap_gene_fraction=0.5)
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, strand))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, strand)))
 
     assert _found(getattr(flanks, side)) == [("ctgB", 1, 400, 1)]
 
@@ -632,7 +639,7 @@ def test_a_gene_across_a_link_under_the_overlap_gene_fraction_inside_the_target_
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)],
                      {"ctgB": [(30, 600), (700, 800)]}, overlap_gene_fraction=0.5)
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
 
     assert _contexts(flanks.downstream) == [("ctgB", Context.OVERLAPPING_END, 0)]
 
@@ -643,7 +650,7 @@ def test_a_gene_at_least_the_overlap_gene_fraction_inside_the_target_a_hub_branc
                      overlap_gene_fraction=0.5)
     branches = HubBranches(downstream=(Branch(Edge("hub", F, "b2", F, overlap=100), 300),))
 
-    flanks = search.search(_FIRST, _LAST, branches=branches)
+    flanks = search.search(_ends(_FIRST, _LAST, branches=branches))
 
     assert [(c, i, gap) for c, i, gap, _ in _found(flanks.downstream) if c == "b2"] == [("b2", 1, 100)]
 
@@ -660,7 +667,7 @@ def test_a_gene_across_a_link_exactly_the_overlap_gene_fraction_inside_the_targe
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F, overlap=100)],
                      {"ctgB": [gene, (500, 800)]}, overlap_gene_fraction=0.5)
 
-    flanks = search.search(span._replace(strand=strand))
+    flanks = search.search(_ends(span._replace(strand=strand)))
 
     assert _found(getattr(flanks, side)) == [("ctgB", 1, gap, 1)]
 
@@ -671,7 +678,7 @@ def test_a_gene_far_along_a_long_contig_across_a_link_is_not_mistaken_for_one_in
                      overlap_gene_fraction=0.5)
     search.genes["ctgB"] = contig_genes({"ctgB": [(25_000_000, 25_000_300)]})["ctgB"]
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, F)))
 
     assert _found(flanks.downstream) == [("ctgB", 0, 24_999_900, 1)]
 
@@ -683,7 +690,7 @@ def test_a_hop_0_gene_at_least_the_overlap_gene_fraction_inside_the_target_is_sk
     search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 150), (200, 900), (300, 350), (400, 450)]}, budget=3,
                      overlap_gene_fraction=0.1)
 
-    flanks = search.search(TargetSpan("ctgA", 500, 600, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 500, 600, F)))
 
     assert _found(flanks.upstream) == [("ctgA", 3, 50, 0), ("ctgA", 2, 150, 0), ("ctgA", 0, 350, 0)]
 
@@ -694,7 +701,7 @@ def test_a_gene_skipped_at_the_overlap_gene_fraction_is_not_claimed_so_the_far_s
     edges = [Edge("ctgA", F, "ctgB", F, overlap=100), Edge("ctgB", F, "ctgA", F)]
     search = _search({"ctgA": 1000, "ctgB": 1000}, edges, {"ctgB": [(30, 130)]}, overlap_gene_fraction=0.5)
 
-    flanks = search.search(TargetSpan("ctgA", 800, 1000, R))
+    flanks = search.search(_ends(TargetSpan("ctgA", 800, 1000, R)))
 
     assert _found(flanks.upstream) == []
     assert _contexts(flanks.downstream) == [("ctgB", Context.DOWNSTREAM, 1670)]
@@ -703,7 +710,7 @@ def test_a_gene_skipped_at_the_overlap_gene_fraction_is_not_claimed_so_the_far_s
 def test_a_negative_flank_budget_finds_no_flanks_on_the_targets_own_contig():
     search = _search({"ctgA": 5000}, [], {"ctgA": [(100, 200), (300, 400), (1500, 1600)]}, budget=-1)
 
-    flanks = search.search(TargetSpan("ctgA", 1000, 1200, F))
+    flanks = search.search(_ends(TargetSpan("ctgA", 1000, 1200, F)))
 
     assert (flanks.upstream, flanks.downstream) == ([], [])
 
@@ -722,7 +729,7 @@ def _across_link_flank(side, entry, strand, start_site):
     gene = (60, 400) if entry == F else (600, 940)
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", exit_strand, "ctgB", entry)],
                      {"ctgB": [(*gene, strand)]}, start_sites={"ctgB": [start_site]})
-    [flank] = getattr(search.search(TargetSpan("ctgA", *span, F, **{beyond: 50})), side)
+    [flank] = getattr(search.search(_ends(TargetSpan("ctgA", *span, F, **{beyond: 50}))), side)
     return flank
 
 
@@ -760,7 +767,7 @@ def test_a_flank_across_a_link_from_where_the_target_ends_at_the_contig_end_is_d
     search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F)], {"ctgB": [(30, 300)]},
                      start_sites={"ctgB": [StartSite(open_reach, False)]})
 
-    [flank] = search.search(TargetSpan("ctgA", 800, 1000, F)).downstream
+    [flank] = search.search(_ends(TargetSpan("ctgA", 800, 1000, F))).downstream
 
     assert (flank.hops, flank.relation.distance_bp, flank.relation.effect) == (1, 30, effect)
 
@@ -774,6 +781,138 @@ def test_a_flank_along_a_hub_branch_whose_frame_runs_open_back_to_the_carried_ta
                      start_sites={"b": [StartSite(open_reach, False)]})
     branches = HubBranches(downstream=(Branch(Edge("hub", F, "b", F), carried=50),))
 
-    [flank] = search.search(TargetSpan("ctgA", 800, 1000, F), branches=branches).downstream
+    [flank] = search.search(_ends(TargetSpan("ctgA", 800, 1000, F), branches=branches)).downstream
 
     assert (flank.gene.contig, flank.relation.distance_bp, flank.relation.effect) == ("b", 10, effect)
+
+
+# The genomic context: each gene call reported once, as a passenger or a flank (#109, #140) --------------------------
+def _summary(related):
+    """(gene index, context, gap, effect) of each related gene, in order."""
+    return [(index_of(g.gene), g.relation.context.name, g.relation.distance_bp, g.relation.effect.name)
+            for g in related]
+
+
+def _placed(related):
+    """(contig, gene index, context, gap, effect) of each related gene, in order."""
+    return [(g.gene.contig, *summary) for g, summary in zip(related, _summary(related), strict=True)]
+
+
+@pytest.mark.parametrize("strand, gene, side, context", [
+    (F, (300, 450), "upstream", "OVERLAPPING_START"),
+    (F, (550, 800), "downstream", "OVERLAPPING_END"),
+    (R, (550, 800), "upstream", "OVERLAPPING_START"),
+    (R, (300, 450), "downstream", "OVERLAPPING_END"),
+])
+def test_a_gene_crossing_a_local_target_end_is_a_flank_on_the_side_it_sticks_out_of_not_a_passenger(strand, gene, side,
+                                                                                                    context):
+    search = _search({"ctgA": 10000}, [], {"ctgA": [gene]})
+
+    found = search.search(_ends(TargetSpan("ctgA", 400, 600, strand)))
+
+    assert found.passengers == []
+    assert _summary(getattr(found, side)) == [(0, context, 0, "DISRUPTED")]
+
+
+@pytest.mark.parametrize("pieces, outer", [
+    # The IS starts on ctgA and runs on into ctgB, its pieces stopping 2 bp short of the junction on either side
+    ((TargetSpan("ctgA", 500, 998, F, downstream_junction=True), TargetSpan("ctgB", 2, 504, F, upstream_junction=True)),
+     ("OVERLAPPING_START", "OVERLAPPING_END")),
+    # Read backwards, it starts on ctgB and runs back into ctgA
+    ((TargetSpan("ctgB", 2, 504, R, downstream_junction=True), TargetSpan("ctgA", 500, 998, R, upstream_junction=True)),
+     ("OVERLAPPING_END", "OVERLAPPING_START")),
+])
+def test_only_the_outer_ends_of_a_stitched_target_are_target_ends_for_its_passengers(pieces, outer):
+    # gene_ctgA_2 and gene_ctgB_1 cross the junction between the pieces, where the IS just continues, so they are
+    # passengers; gene_ctgA_1 and gene_ctgB_2 cross the target's outer ends, so they are flanks (#101, #109)
+    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F)],
+                     {"ctgA": [(400, 600), (900, 1000)], "ctgB": [(0, 100), (400, 600)]})
+
+    found = search.search(_ends(*pieces))
+
+    assert sorted(_placed(found.passengers)) == [
+        ("ctgA", 1, "INSIDE", 0, "NONE"), ("ctgB", 0, "INSIDE", 0, "NONE")]
+    assert sorted(_placed(found.upstream + found.downstream)) == [
+        ("ctgA", 0, outer[0], 0, "DISRUPTED"), ("ctgB", 1, outer[1], 0, "DISRUPTED")]
+
+
+@pytest.mark.parametrize("strand", [F, R])
+@pytest.mark.parametrize("gene, context, effect", [
+    ((300, 450), "OVERLAPPING", "DISRUPTED"),  # 50 of its 150 bp lie inside the IS: under half
+    ((450, 650), "INSIDE", "NONE"),  # 150 of 200 bp
+])
+def test_a_local_crossing_gene_at_least_the_overlap_gene_fraction_inside_the_target_is_a_passenger(strand, gene,
+                                                                                                    context, effect):
+    # Otherwise it is a flank (#102, #109)
+    search = _search({"ctgA": 10000}, [], {"ctgA": [gene]}, overlap_gene_fraction=0.5)
+
+    found = search.search(_ends(TargetSpan("ctgA", 400, 600, strand)))
+
+    [(_, found_context, gap, found_effect)] = _summary(found.passengers + found.upstream + found.downstream)
+    assert (found_context.split("_")[0], gap, found_effect) == (context, 0, effect)
+    assert (found.passengers != []) == (context == "INSIDE")
+
+
+def test_a_passenger_crossing_a_stitched_targets_outer_end_is_measured_against_that_end_alone():
+    # The IS runs from ctgA's 500 on into ctgB up to its 504. gene_ctgA_1 has 100 of its 200 bp inside the IS, and
+    # gene_ctgB_1 54 of 200; gene_ctgA_2 crosses only the junction, where the IS runs on, so it is inside (#101)
+    search = _search({"ctgA": 1000, "ctgB": 1000}, [Edge("ctgA", F, "ctgB", F)],
+                     {"ctgA": [(400, 600), (900, 1000)], "ctgB": [(450, 650)]}, overlap_gene_fraction=0.5)
+
+    found = search.search(_ends(TargetSpan("ctgA", 500, 998, F, downstream_junction=True),
+                                TargetSpan("ctgB", 2, 504, F, upstream_junction=True)))
+
+    assert _summary(found.passengers) == [(0, "INSIDE", 0, "NONE"), (1, "INSIDE", 0, "NONE")]
+    assert _summary(found.downstream) == [(0, "OVERLAPPING_END", 0, "DISRUPTED")]
+
+
+@pytest.mark.parametrize("strand, beyond", [(F, "beyond_downstream"), (R, "beyond_upstream")])
+def test_a_passenger_is_measured_against_where_the_target_ends_past_the_contig_end(strand, beyond):
+    # The target runs on 200 bp past the span's end at 995, 5 bp short of the contig end, so the gene from 960 to the
+    # contig end lies wholly inside it, not 35 of its 40 bp
+    search = _search({"ctgA": 1000}, [], {"ctgA": [(960, 1000)]}, overlap_gene_fraction=0.9)
+
+    found = search.search(_ends(TargetSpan("ctgA", 695, 995, strand, **{beyond: 200})))
+
+    assert _summary(found.passengers) == [(0, "INSIDE", 0, "NONE")]
+
+
+@pytest.mark.parametrize("lengths, pieces, gene", [
+    # '+': the IS runs from ctgA's 500 on into ctgB, and 205 bp on past ctgB's end, 1 bp after its last piece
+    ({"ctgA": 1000, "ctgB": 800},
+     (TargetSpan("ctgA", 500, 998, F, downstream_junction=True),
+      TargetSpan("ctgB", 2, 799, F, beyond_downstream=205, upstream_junction=True)), ("ctgB", (760, 800))),
+    # '+': it runs 205 bp back past ctgA's start, 1 bp before its first piece
+    ({"ctgA": 800, "ctgB": 1000},
+     (TargetSpan("ctgA", 1, 798, F, beyond_upstream=205, downstream_junction=True),
+      TargetSpan("ctgB", 0, 498, F, upstream_junction=True)), ("ctgA", (0, 40))),
+    # '-': read backwards it starts on ctgB and ends on ctgA, running 205 bp on past ctgA's start
+    ({"ctgA": 500, "ctgB": 1000},
+     (TargetSpan("ctgB", 2, 504, R, downstream_junction=True),
+      TargetSpan("ctgA", 1, 499, R, beyond_downstream=205, upstream_junction=True)), ("ctgA", (0, 40))),
+])
+def test_a_passenger_at_a_stitched_targets_outer_end_is_measured_against_where_it_ends_past_the_contig_end(
+        lengths, pieces, gene):
+    # The gene lies wholly inside the target, not all but 1 bp of it
+    search = _search(lengths, [Edge("ctgA", F, "ctgB", F)], {gene[0]: [gene[1]]}, overlap_gene_fraction=0.99)
+
+    found = search.search(_ends(*pieces))
+
+    assert _placed(found.passengers) == [(gene[0], 0, "INSIDE", 0, "NONE")]
+
+
+@pytest.mark.parametrize("fraction, passengers, upstream", [
+    (None, [], [(0, "OVERLAPPING_START", "DISRUPTED"), (1, "UPSTREAM", "NONE")]),
+    # Both count the 200 bp the IS runs on past ctgA's start, so all 55 bp of g0 lie inside
+    (0.9, [(0, "INSIDE", "NONE")], [(1, "UPSTREAM", "NONE")]),
+])
+def test_a_crossing_gene_nesting_another_is_reported_once_with_one_verdict(fraction, passengers, upstream):
+    # #109: the IS lies at ctgA's 30-330 and runs on 200 bp past ctgA's start. g0 from 5 to 60 crosses the IS start and
+    # nests g1 from 10 to 20, which leaves the gene ends unsorted
+    search = _search({"ctgA": 10000}, [], {"ctgA": [(5, 60), (10, 20)]}, budget=2, overlap_gene_fraction=fraction)
+
+    found = search.search(_ends(TargetSpan("ctgA", 30, 330, F, beyond_upstream=200)))
+
+    assert [(i, context, effect) for i, context, _, effect in _summary(found.passengers)] == passengers
+    assert [(i, context, effect) for i, context, _, effect in _summary(found.upstream)] == upstream
+

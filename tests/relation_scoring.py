@@ -277,10 +277,9 @@ def locus_group(locus, groups: dict[str, str]) -> str:
 
 
 def read_flanks(locus, groups: dict[str, str]) -> list[Flank]:
-    """Every flank of a locus, nearest first on each side, including passengers that cross an end of the IS."""
+    """Every flank of a locus, nearest first on each side."""
     group = locus_group(locus, groups)
-    flanks = [Flank(group, OVERLAP_SIDES[r.spatial], r) for r in locus.passengers if r.spatial in OVERLAP_SIDES]
-    flanks += [Flank(group, 'upstream', r) for r in locus.upstream_flanks]
+    flanks = [Flank(group, 'upstream', r) for r in locus.upstream_flanks]
     flanks += [Flank(group, 'downstream', r) for r in locus.downstream_flanks]
     return flanks
 

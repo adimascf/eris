@@ -1,16 +1,20 @@
 """
-The flank search: the genes flanking one locus on each side, along the target's own contig and out across the
-assembly graph.
+The flank search: a locus's genomic context, each gene call reported once. A gene inside the target is a passenger; a
+gene crossing an outer end of the target is a flank on the side it sticks out of, as are the genes flanking each side,
+along the target's own contig and out across the assembly graph.
 """
 from collections.abc import Mapping
 from enum import Enum
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, TYPE_CHECKING
 
 from eris.constants import Context, Strand
 from eris.genes import ContigGenes, GeneCall, WalkGene
 from eris.graph import AssemblyGraph, Edge, is_self_link
 from eris.interval import Interval
 from eris.relation import Relation, TargetAxis
+
+if TYPE_CHECKING:
+    from eris.locus_ends import Ends
 
 
 # The (start, end) of target alignments on one contig, read along the walk that enters it
@@ -86,25 +90,34 @@ class HubBranches(NamedTuple):
     blocked: frozenset[str] = frozenset()
 
 
-class FlankCandidate(NamedTuple):
+class RelatedGene(NamedTuple):
     """
-    One gene flanking a locus.
+    One gene of a locus's genomic context: a passenger or a flank.
 
     Attributes:
         gene: The gene.
-        hops: Links crossed to reach the gene; 0 on the target's own contig.
-        relation: How the gene stands to the target: UPSTREAM or DOWNSTREAM, or crossing the target's end on that side
-            (#64); on the target's own contig (hop 0), against both of the target's ends.
+        hops: Links crossed to reach the gene; 0 for a passenger and on the target's own contig.
+        relation: How the gene stands to the target: INSIDE for a passenger; for a flank, UPSTREAM or DOWNSTREAM, or
+            crossing the target's end on that side (#64), and on the target's own contig (hop 0), against both of the
+            target's ends.
     """
     gene: GeneCall
     hops: int
     relation: Relation
 
 
-class Flanks(NamedTuple):
-    """A locus's flanks on each side: hop-0 genes nearest first, then genes across the graph in the order reached."""
-    upstream: list[FlankCandidate]
-    downstream: list[FlankCandidate]
+class GenomicContext(NamedTuple):
+    """
+    A locus's passengers and flanks, each gene call reported once (#109).
+
+    Attributes:
+        passengers: The genes inside the target, piece by piece in path order, each piece's genes in start order.
+        upstream: The flanks upstream: hop-0 genes nearest first, then genes across the graph in the order reached.
+        downstream: The flanks downstream, in the same order.
+    """
+    passengers: list[RelatedGene]
+    upstream: list[RelatedGene]
+    downstream: list[RelatedGene]
 
 
 class BudgetRule(Enum):
@@ -142,9 +155,9 @@ class _Step(NamedTuple):
 
 class FlankSearch:
     """
-    Searches the flanks of one locus at a time.
+    Searches the genomic context of one locus at a time.
 
-    Each side is searched first along the target's own contig (hop 0), then breadth-first across the assembly graph out
+    Its passengers are the genes inside the target, swept piece by piece. Each side is searched first along the target's own contig (hop 0), then breadth-first across the assembly graph out
     of the contig end on that side, and, for a repeat hub, along each of its branches on that side. A side reports at
     most `budget` genes from its own contig, and the graph walk takes whatever budget is left at each contig (see
     BudgetRule). Genes further than `max_distance` from the target are left out wherever they lie (#55), and a gene the
@@ -172,20 +185,38 @@ class FlankSearch:
         self.rule = rule
         self.overlap_gene_fraction = overlap_gene_fraction
 
-    def search(self, first: TargetSpan, last: Optional[TargetSpan] = None, *,
-               branches: Optional[HubBranches] = None) -> Flanks:
+    def search(self, ends: 'Ends') -> GenomicContext:
         """
-        The flanks of one locus: upstream of `first` and downstream of `last` (by default `first`), plus along the
-        branches of its repeat hub, if any.
+        The genomic context of one locus: the passengers inside each of its target's pieces, and the flanks upstream of
+        its upstream end and downstream of its downstream end, plus along the branches of its repeat hub, if any.
         """
-        branches = branches or HubBranches()
+        branches = ends.branches or HubBranches()
         claimed: set[GeneCall] = set()  # genes the graph walks report; shared by both sides, never by loci
-        upstream = self._side_flanks(self._upstream(first), branches.upstream, branches.blocked, claimed)
+        upstream = self._side_flanks(self._upstream(ends.upstream), branches.upstream, branches.blocked, claimed)
         # A hop-0 gene crossing both target ends is a flank on both sides, so it is reported upstream if it fits (#109)
         reported_upstream = frozenset(c.gene for c in upstream if c.hops == 0)
-        downstream = self._side_flanks(self._downstream(last or first), branches.downstream, branches.blocked,
+        downstream = self._side_flanks(self._downstream(ends.downstream), branches.downstream, branches.blocked,
                                        claimed, reported_upstream)
-        return Flanks(upstream, downstream)
+        return GenomicContext(self._passengers(ends.pieces), upstream, downstream)
+
+    def _passengers(self, pieces: tuple[TargetSpan, ...]) -> list[RelatedGene]:
+        """
+        The genes inside the target, piece by piece. A junction where a stitched target runs on into its next piece is
+        no end, so a gene crossing it is inside (#101). Target bases that run on past the contig end count as inside for
+        `overlap_gene_fraction` (#102), though a gene there still crosses the end (#66). A gene crossing an outer end
+        of the target is a flank on the side it sticks out of, which `_own_contig` reports (#109).
+        """
+        passengers = []
+        for span in pieces:
+            genes = self.genes.get(span.contig)
+            if not genes:
+                continue
+            axis = span.axis(self.overlap_gene_fraction)
+            for gene in genes.overlapping(span.start, span.end):
+                relation = axis.relate(gene.interval)
+                if relation.context == Context.INSIDE:
+                    passengers.append(RelatedGene(gene, 0, relation))
+        return passengers
 
     def _upstream(self, span: TargetSpan) -> _Side:
         forward = _read_forward(span.strand)
@@ -201,10 +232,10 @@ class FlankSearch:
 
     def _side_flanks(self, side: _Side, branches: tuple[Branch, ...], blocked: frozenset[str],
                      claimed: set[GeneCall], reported_upstream: frozenset[GeneCall] = frozenset()
-                     ) -> list[FlankCandidate]:
+                     ) -> list[RelatedGene]:
         """
-        One side's flanks, leaving out the hop-0 genes in `reported_upstream` (see `_own_contig`). The graph walk places every contig by where it starts along the walk, relative to where the
-        target ends: past the side's boundary by `side.beyond`, or for a branch, past the hub's edge by its `carried`.
+        One side's flanks, leaving out the hop-0 genes in `reported_upstream` (see `_own_contig`). The graph walk places
+        every contig by where it starts along the walk, relative to where the target ends: past the side's boundary by `side.beyond`, or for a branch, past the hub's edge by its `carried`.
         Linked contigs share their link's overlap, so each overlap is counted once.
         """
         limit = self.max_distance
@@ -251,7 +282,7 @@ class FlankSearch:
         return found
 
     def _own_contig(self, side: _Side, reported_upstream: frozenset[GeneCall] = frozenset()
-                    ) -> list[FlankCandidate]:
+                    ) -> list[RelatedGene]:
         """
         The flanks on the target's own contig, nearest first, up to the budget: genes crossing the target's end on this
         side, then genes past it. A gene crossing both ends sticks out of both sides, so it is reported once: downstream
@@ -272,12 +303,12 @@ class FlankSearch:
             taken += 1
             if self.max_distance is not None and relation.distance_bp > self.max_distance:
                 continue
-            found.append(FlankCandidate(gene, 0, relation))
+            found.append(RelatedGene(gene, 0, relation))
         return found
 
     def _across_link(self, side: _Side, contig: str, strand: Strand, start: int, hops: int, budget: int,
                      claimed: set[GeneCall], targets: WalkSpans = ()
-                     ) -> tuple[list[FlankCandidate], int]:
+                     ) -> tuple[list[RelatedGene], int]:
         """
         The flanks on a contig the graph walk enters on `strand`, starting at `start` relative to the target's end:
         up to `budget` genes from the end it is entered by, within the max flank distance, that no walk of this locus
@@ -315,7 +346,7 @@ class FlankSearch:
             claimed.add(gene)
             if across_origin and not _before_target(gene, side):
                 continue
-            found.append(FlankCandidate(gene, hops, relation))
+            found.append(RelatedGene(gene, hops, relation))
         return found, len(unclaimed)
 
 
