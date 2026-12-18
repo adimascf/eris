@@ -21,10 +21,14 @@ class Ends(NamedTuple):
         upstream: The target span the upstream flanks are searched from; its `beyond_upstream` is set.
         downstream: The target span the downstream flanks are searched from; its `beyond_downstream` is set. For a local
             locus it is `upstream`.
+        pieces: Every span of the target, in path order, its passengers are swept from: `upstream`, then the middle
+            pieces of a stitched target, each with both bounds a junction (#101), then `downstream`. For a local locus,
+            its one span.
         branches: The branches of a collapse-mode stitched locus's repeat hub; None if it has none.
     """
     upstream: TargetSpan
     downstream: TargetSpan
+    pieces: tuple[TargetSpan, ...]
     branches: Optional[HubBranches] = None
 
 
@@ -66,12 +70,13 @@ class LocusEnds:
         span = TargetSpan(records[0].t_name, start, end, strand,
                           _beyond_contig_end(records, strand, Context.UPSTREAM, self._graph),
                           _beyond_contig_end(records, strand, Context.DOWNSTREAM, self._graph))
-        return Ends(span, span)
+        return Ends(span, span, (span,))
 
     def stitched(self, fragments: list[AlignmentRecord]) -> Ends:
         """
         The ends of a stitched locus: upstream from its first fragment, downstream from its last, each read on its own
-        strand, plus its repeat hub's branches.
+        strand, the pieces between them, plus its repeat hub's branches. Only the start of the first fragment and the
+        end of the last, along the path, are target ends; the others are junctions where the target runs on (#101).
         """
         first, last = fragments[0], fragments[-1]
         has_junctions = len(fragments) > 1  # the first runs on into the next piece downstream, the last on from one upstream
@@ -83,7 +88,9 @@ class LocusEnds:
                                 beyond_downstream=_beyond_contig_end([last], Strand(last.strand), Context.DOWNSTREAM,
                                                                      self._graph),
                                 upstream_junction=has_junctions)
-        return Ends(upstream, downstream, self._branches(fragments))
+        middle = tuple(TargetSpan(f.t_name, f.t_start, f.t_end, Strand(f.strand), upstream_junction=True,
+                                  downstream_junction=True) for f in fragments[1:-1])
+        return Ends(upstream, downstream, (upstream, *middle, downstream), self._branches(fragments))
 
     def _branches(self, fragments: list[AlignmentRecord]) -> Optional[HubBranches]:
         """

@@ -49,8 +49,8 @@ def test_relation_is_found_by_group_side_and_overlapping_gene():
 
 def test_gene_crossing_an_is_end_is_a_flank_on_the_side_it_sticks_out_of():
     truths = [truth("upstream", "T1", 1000, 2000, distance=-20), truth("downstream", "T2", 5000, 6000, distance=-5)]
-    loci = [locus("ISA", passengers=[relation("g1", Context.OVERLAPPING_START), relation("g2", Context.OVERLAPPING_END),
-                                     relation("tnp", Context.INSIDE)])]
+    loci = [locus("ISA", up=[relation("g1", Context.OVERLAPPING_START)], down=[relation("g2", Context.OVERLAPPING_END)],
+                  passengers=[relation("tnp", Context.INSIDE)])]
     score = score_relations(truths, loci, GROUPS, placed(g1=(1000, 2000), g2=(5000, 6000), tnp=(2000, 5000)))
 
     assert score.recall == {"upstream": 1.0, "downstream": 1.0}
@@ -109,7 +109,7 @@ def test_distance_band_agreement_on_found_relations():
     truths = [truth("upstream", "T1", 1000, 2000, distance=-12),  # overlapping, eris agrees
               truth("downstream", "T2", 5000, 6000, distance=140),  # near; eris says far
               truth("upstream", "T3", 9000, 9500, group="grpB", distance=400)]  # far, eris agrees
-    loci = [locus("ISA", passengers=[relation("g1", Context.OVERLAPPING_START)],
+    loci = [locus("ISA", up=[relation("g1", Context.OVERLAPPING_START)],
                   down=[relation("g2", Context.DOWNSTREAM, 160)]),
             locus("ISB", up=[relation("g3", Context.UPSTREAM, 380)])]
     score = score_relations(truths, loci, GROUPS, placed(g1=(1000, 2000), g2=(5000, 6000), g3=(9000, 9500)))
@@ -125,10 +125,10 @@ def test_disrupted_scores_against_truth_disrupted():
               truth("upstream", "T3", 9000, 9500, group="grpB", effect="disrupted"),
               truth("downstream", "T4", 12000, 13000, group="grpB", scored=False),  # inside another IS
               truth("upstream", "T5", 20000, 21000)]
-    loci = [locus("ISA", passengers=[relation("g1", Context.OVERLAPPING_START, effect=Effect.DISRUPTED)],
+    loci = [locus("ISA", up=[relation("g1", Context.OVERLAPPING_START, effect=Effect.DISRUPTED)],
                   down=[relation("g2", Context.DOWNSTREAM, 3, effect=Effect.DISRUPTED)]),
             locus("ISB", up=[relation("g3", Context.UPSTREAM, 10)],
-                  passengers=[relation("g4", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)]),
+                  down=[relation("g4", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)]),
             locus("ISA", up=[relation("g5", Context.UPSTREAM, 0, effect=Effect.DISRUPTED)],
                   down=[relation("g6", Context.DOWNSTREAM, 40)])]
     place = placed(g1=(1000, 2000), g2=(5000, 6000), g3=(9000, 9500), g4=(12000, 13000), g5=(20000, 21000),
@@ -159,7 +159,7 @@ def test_flanks_whose_truth_effect_is_unknown_stay_out():
     truths = [truth("upstream", "T1", 1000, 2050, scored=False)]  # overlaps another target
     loci = [locus("ISA", up=[relation("g1", Context.UPSTREAM, effect=Effect.DISRUPTED),
                              relation("unplaced", Context.UPSTREAM, effect=Effect.DISRUPTED)],
-                  passengers=[relation("g2", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)])]
+                  down=[relation("g2", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)])]
     # g2 matches no truth relation, but it crosses the BED's IS end, so its truth effect is unknown
     score = score_relations(truths, loci, GROUPS, placed(g1=(1000, 2050), g2=(4950, 6000)))
 
@@ -194,7 +194,7 @@ def test_an_is_end_that_differs_from_the_bed_is_is_end():
               truth("downstream", "T2", 10000, 11950, group="grpB", is_copy=reversed_copy)]  # 50 bp short of it
     # eris's ISA ends 100 bp before the BED's, so it misses T1; its ISB on - ends 119 bp past the BED's, at 11881
     loci = [locus("ISA", down=[relation("g1", Context.DOWNSTREAM, 50)]),
-            locus("ISB", passengers=[relation("g2", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)])]
+            locus("ISB", down=[relation("g2", Context.OVERLAPPING_END, effect=Effect.DISRUPTED)])]
     eris_is = {"locus_ISA": [Placement("chr", 2000, 4900, "+", 1.0)],
                "locus_ISB": [Placement("chr", 11881, 15000, "-", 1.0)]}
     score = score_relations(truths, loci, GROUPS, placed(g1=(4950, 6000), g2=(10000, 11950)),
@@ -210,7 +210,7 @@ def test_a_gene_end_that_differs_from_refseq_is_gene_model():
     # pyfgs starts g1 past the IS end, and runs g2 on into the IS; eris's IS ends match the BED's, though only g1's
     # locus is placed: gene-model is told without eris's IS end
     loci = [locus("ISA", down=[relation("g1", Context.DOWNSTREAM, 20)]),
-            locus("ISB", passengers=[relation("g2", Context.OVERLAPPING_START, effect=Effect.DISRUPTED)])]
+            locus("ISB", up=[relation("g2", Context.OVERLAPPING_START, effect=Effect.DISRUPTED)])]
     score = score_relations(truths, loci, GROUPS, placed(g1=(5020, 6000), g2=(1000, 2030)),
                             cover=lambda lc: [Placement("chr", 2000, 5000, "+", 1.0)] if lc.id == "locus_ISA" else [])
 
