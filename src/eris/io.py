@@ -98,19 +98,6 @@ class GfaReader(_Handle):
                 yield parsed
 
 
-# Writers --------------------------------------------------------------------------------------------------------------
-class GfaWriter(_Handle):
-    """Writer for GFA format files."""
-
-    def write(self, item: Union[Edge, SeqRecord]) -> int:
-        """Writes an Edge (Link) or SeqRecord (Segment) to the file."""
-        if isinstance(item, Edge):
-            return self._handle.write(f"L\t{item.u}\t{item.u_strand}\t{item.v}\t{item.u_strand}\t*\n")
-        elif isinstance(item, SeqRecord):
-            return self._handle.write(f"S\t{item.id}\t{item.seq}\n")
-        raise TypeError(f"Unsupported type: {type(item)}")
-
-
 # Classes --------------------------------------------------------------------------------------------------------------
 class TargetDatabase:
     """
