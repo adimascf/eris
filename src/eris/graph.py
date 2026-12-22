@@ -114,6 +114,16 @@ class AssemblyGraph:
         """The overlap of the link 'u -> v' read on the given strands, either way it was written, or 0 if none."""
         return self._overlap.get(Edge(u, u_strand, v, v_strand), 0)
 
+    def circumference(self, contig: str) -> int:
+        """
+        The length of the replicon a circular contig closes on itself: the contig less the overlap of its self-link,
+        whose last bases repeat its first (docs/adr/0001). For any other contig, its length.
+        """
+        length = self.contig_lengths[contig]
+        if contig not in self.circular:
+            return length
+        return length - self.overlap(contig, Strand.FORWARD, contig, Strand.FORWARD)
+
     def exit_overlap(self, contig: str, strand: Strand) -> int:
         """
         The largest overlap of a link leaving `contig` read on `strand`, so by its end or, on '-', its start; 0 at a

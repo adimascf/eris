@@ -5,7 +5,7 @@ from contig_genes import contig_genes, name_of
 
 from eris.alignment import AlignmentBatch
 from eris.constants import Effect, FeatureType, Strand
-from eris.graph import AssemblyGraph, Edge, TopologyEngine
+from eris.graph import AssemblyGraph, Edge, TopologyEngine, circular_contigs
 from eris.io import GenomeAssembly, format_contig_path
 from eris.pipeline import LocusBuilder, Locus, GenomicFeature, LocationSegment
 from eris.relation import StartSite
@@ -194,7 +194,8 @@ def _path_locus(*segments):
 
 
 def _genome(contigs, edges):
-    return GenomeAssembly("test", {c: Seq(s) for c, s in contigs.items()}, edges, {}, {c: len(s) for c, s in contigs.items()})
+    return GenomeAssembly("test", {c: Seq(s) for c, s in contigs.items()}, edges, {},
+                          {c: len(s) for c, s in contigs.items()}, circular_contigs(edges))
 
 
 # ctgB read backwards (TTTACGTGGG reversed: GGGTTTACGT) starts with the last 3 bp of ctgA, the edge overlap
@@ -520,3 +521,132 @@ def test_a_flank_on_a_contig_entered_backwards_is_oriented_by_the_strand_it_is_r
     flanks = locus.downstream_flanks if is_strand == Strand.FORWARD else locus.upstream_flanks
     assert _full_summary(flanks) == [("gene_ctgB_1", "DOWNSTREAM" if is_strand == Strand.FORWARD else "UPSTREAM",
                                       600, 1, orientation, Effect.NONE)]
+
+
+# A target across a circular contig's origin (docs/adr/0001, #86) ----------------------------------------------------
+# ctgA is 10 kb; IS1 (1000 bp) runs from 9400 across the origin to 400. Its genes, in start order: one inside the half
+# after the origin, one 200 bp past 400, one ending 200 bp before 9400 and one inside the half before the origin
+_ORIGIN_GENES = [(200, 350), (600, 900), (8800, 9200), (9500, 9900)]
+
+
+def _across_origin(strand, circular=True, before_half=(9400, 10000), length=10000, genes=_ORIGIN_GENES,
+                   overlap=0, extra=()):
+    """
+    IS1 aligned in two halves, one at the end of ctgA and one at its start, plus any `extra` alignment rows (on
+    `strand`). A self-link overlapping by `overlap` repeats ctgA's first bases at its end, so it is that much longer.
+    """
+    edges = [Edge("ctgA", Strand.FORWARD, "ctgA", Strand.FORWARD, overlap)] if circular else []
+    total = length + overlap
+    builder = _builder({"ctgA": total}, edges, {"ctgA": genes}, flank_budget=3,
+                       circular=frozenset({"ctgA"}) if circular else frozenset())
+    # Read forwards the target leaves ctgA's end and comes back in at its start; read backwards, the other way round
+    if strand == Strand.FORWARD:
+        q_before, q_after = (0, 600 + overlap), (600, 1000)
+    else:
+        q_before, q_after = (400 - overlap, 1000), (0, 400)
+    before_start, before_end = before_half[0], before_half[1] + overlap
+    rows = [("IS1", 1000, *q_before, "ctgA", total, before_start, before_end, 600 + overlap, 594 + overlap),
+            ("IS1", 1000, *q_after, "ctgA", total, 0, 400, 400, 396), *extra]
+    return builder, {"ctgA": _batch(rows, [strand] * len(rows))}
+
+
+def _flank_summary(flanks):
+    return [(name_of(f.feature.id), f.distance_bp, f.topological_dist) for f in flanks]
+
+
+@pytest.mark.parametrize("strand", [Strand.FORWARD, Strand.REVERSE])
+def test_a_target_across_a_circular_origin_is_one_local_locus_ending_past_the_contig_length(strand):
+    builder, alignments = _across_origin(strand)
+
+    [locus] = builder.assemble(alignments)
+
+    assert (locus.contig, locus.start, locus.end) == ("ctgA", 9400, 10400)
+    assert [(t.id, [(s.contig, s.start, s.end, s.strand) for s in t.segments]) for t in locus.targets] == [
+        ("IS1", [("ctgA", 9400, 10400, strand)])]
+    assert locus.targets[0].identity == pytest.approx(0.99)
+
+
+@pytest.mark.parametrize("strand, upstream, downstream", [
+    (Strand.FORWARD, "gene_ctgA_3", "gene_ctgA_2"),
+    # Read backwards, the target's upstream is past the half at the contig's start
+    (Strand.REVERSE, "gene_ctgA_2", "gene_ctgA_3"),
+])
+def test_a_target_across_a_circular_origin_has_flanks_on_both_sides_and_passengers_in_both_halves(
+        strand, upstream, downstream):
+    builder, alignments = _across_origin(strand)
+
+    [locus] = builder.assemble(alignments)
+
+    assert sorted(name_of(p.feature.id) for p in locus.passengers) == ["gene_ctgA_1", "gene_ctgA_4"]
+    assert _flank_summary(locus.upstream_flanks) == [(upstream, 200, 0)]
+    assert _flank_summary(locus.downstream_flanks) == [(downstream, 200, 0)]
+
+
+@pytest.mark.parametrize("strand, upstream, downstream", [
+    (Strand.FORWARD, [("gene_ctgA_3", 400, 0), ("gene_ctgA_2", 1400, 0)],
+     [("gene_ctgA_2", 600, 0), ("gene_ctgA_3", 2100, 0)]),
+    (Strand.REVERSE, [("gene_ctgA_2", 600, 0), ("gene_ctgA_3", 2100, 0)],
+     [("gene_ctgA_3", 400, 0), ("gene_ctgA_2", 1400, 0)]),
+])
+def test_on_a_small_circle_the_flanks_of_a_target_across_the_origin_stop_at_its_other_end(strand, upstream, downstream):
+    # A 4 kb circle: IS1 runs from 3400 across the origin to 400, so every gene is within the max flank distance, but
+    # the genes inside the target are passengers, never flanks reached round the circle
+    genes = [(100, 300), (1000, 2000), (2500, 3000), (3500, 3900)]
+    builder, alignments = _across_origin(strand, before_half=(3400, 4000), length=4000, genes=genes)
+
+    [locus] = builder.assemble(alignments)
+
+    assert sorted(name_of(p.feature.id) for p in locus.passengers) == ["gene_ctgA_1", "gene_ctgA_4"]
+    assert (_flank_summary(locus.upstream_flanks), _flank_summary(locus.downstream_flanks)) == (upstream, downstream)
+
+
+@pytest.mark.parametrize("strand", [Strand.FORWARD, Strand.REVERSE])
+def test_a_target_across_the_origin_of_a_circle_closed_by_an_overlapping_self_link_counts_the_overlap_once(strand):
+    # The self-link overlaps by 77 bp, so ctgA's last 77 bp repeat its first: the circle is 10 kb, the contig 10,077 bp,
+    # and the half before the origin runs on through the repeat
+    builder, alignments = _across_origin(strand, overlap=77)
+
+    [locus] = builder.assemble(alignments)
+
+    assert (locus.start, locus.end) == (9400, 10400)
+    assert _flank_summary(locus.downstream_flanks) == [("gene_ctgA_2" if strand == Strand.FORWARD else "gene_ctgA_3",
+                                                        200, 0)]
+
+
+def test_another_target_on_one_half_of_a_target_across_the_origin_is_on_its_locus():
+    # Near-identical IS1B aligns to the half before the origin only
+    builder, alignments = _across_origin(Strand.FORWARD,
+                                         extra=[("IS1B", 1000, 0, 600, "ctgA", 10000, 9400, 10000, 600, 590)])
+
+    [locus] = builder.assemble(alignments)
+
+    assert ((locus.start, locus.end), sorted(t.id for t in locus.targets)) == ((9400, 10400), ["IS1", "IS1B"])
+
+
+def test_a_target_across_a_circular_origin_is_kept_on_its_coverage_over_both_halves():
+    # Each half alone covers 60% or 40% of IS1, both together all of it
+    builder, alignments = _across_origin(Strand.FORWARD)
+
+    assert len(list(builder.assemble(alignments, min_coverage=0.9))) == 1
+
+
+def test_halves_at_both_ends_of_a_contig_that_is_not_circular_are_two_loci():
+    builder, alignments = _across_origin(Strand.FORWARD, circular=False)
+
+    assert sorted((locus.start, locus.end) for locus in builder.assemble(alignments)) == [(0, 400), (9400, 10000)]
+
+
+def test_halves_that_do_not_meet_across_the_origin_are_two_loci():
+    # The half before the origin stops 400 bp short of the contig end, but IS1 has no bases missing between them
+    builder, alignments = _across_origin(Strand.FORWARD, before_half=(9000, 9600))
+
+    assert sorted((locus.start, locus.end) for locus in builder.assemble(alignments)) == [(0, 400), (9000, 9600)]
+
+
+@pytest.mark.parametrize("contig, overlap", [("ACGTTTGGCC", 0), ("ACGTTTGGCC" + "AC", 2)])
+def test_local_sequence_wraps_round_the_origin_of_a_circular_contig(contig, overlap):
+    # Closed by a self-link overlapping by 2 bp, the contig's last 2 bp repeat its first and are read once
+    genome = _genome({"ctgA": contig}, [Edge("ctgA", Strand.FORWARD, "ctgA", Strand.FORWARD, overlap)])
+    locus = _path_locus(("ctgA", 7, 13, Strand.FORWARD))
+
+    assert locus.extract_sequence(genome, AssemblyGraph.from_genome(genome)) == "GCC" + "ACG"

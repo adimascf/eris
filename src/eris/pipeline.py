@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Iterable, Optional, Any
+from typing import Iterable, Optional, Any, NamedTuple
 from threading import local as thread_local
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -15,7 +15,7 @@ from pyfgs import GeneFinder, Model, Gene
 
 from eris.io import TargetDatabase, GenomeAssembly
 from eris.genes import ContigGenes, GeneCall
-from eris.graph import AssemblyGraph, TopologyEngine
+from eris.graph import OVERLAP_SLACK, AssemblyGraph, TopologyEngine
 from eris.flanks import FlankSearch, BudgetRule
 from eris.hub import Hubs
 from eris.alignment import AlignmentBatch, AlignmentRecord, pooled_identity
@@ -142,12 +142,17 @@ class Locus:
         """
         Extracts the nucleotide sequence of the locus from the assembly.
 
-        A local locus is its slice of the contig. A stitched locus follows its contig path: each contig on the strand
-        it is read on, the edge overlap with the contig before it counted once, cut to the ends of the target on the
-        first and last contigs. `graph` is `genome`'s assembly graph, for the edge overlaps.
+        A local locus is its slice of the contig; across the origin of a circular contig, it runs on round the circle
+        (docs/adr/0001). A stitched locus follows its contig path: each contig on the strand it is read on, the edge
+        overlap with the contig before it counted once, cut to the ends of the target on the first and last contigs.
+        `graph` is `genome`'s assembly graph, for the edge overlaps.
         """
         if len(segments := self.targets[0].segments) == 1:
-            return str(genome[self.contig][self.start:self.end])
+            circumference = graph.circumference(self.contig)
+            if self.end <= circumference:
+                return str(genome[self.contig][self.start:self.end])
+            circle = str(genome[self.contig][:circumference])  # a self-link's overlap repeats the first bases
+            return circle[self.start:] + circle[:self.end - circumference]
 
         parts, prev = [], None
         for seg in segments:
@@ -174,6 +179,45 @@ def _shares_half(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
     """Whether two ranges share at least half the shorter one's bases."""
     shared = min(a_end, b_end) - max(a_start, b_start)
     return shared >= MIN_SHARED_FRACTION * min(a_end - a_start, b_end - b_start)
+
+
+class _AcrossOrigin(NamedTuple):
+    """A target across a circular contig's origin: its two halves in the target's direction, and where it lies."""
+    halves: tuple['AlignmentRecord', 'AlignmentRecord']
+    start: int  # on the half before the origin
+    end: int  # past the circumference, on the half after it
+
+
+def halves_across_origin(alignments: 'AlignmentBatch', circumference: int) -> list[tuple[int, int]]:
+    """
+    Pairs of alignments on a circular contig that are the two halves of one target running across its origin
+    (docs/adr/0001, #86): the same target on the same strand, one ending within OVERLAP_SLACK of where the circle
+    closes and the other starting within OVERLAP_SLACK of the contig's start, with as many target bases missing
+    between them, within OVERLAP_SLACK, as the circle has between them. A half before the origin may run on into the
+    bases a self-link's overlap repeats. Each alignment is in one pair at most; the closest fits pair first.
+
+    Returns:
+        Each pair's indices into `alignments`, the half before the origin first.
+    """
+    candidates = []
+    for before in np.flatnonzero(alignments.t_ends >= circumference - OVERLAP_SLACK):
+        for after in np.flatnonzero(alignments.t_starts <= OVERLAP_SLACK):
+            if (before == after or alignments.q_names[before] != alignments.q_names[after]
+                    or alignments.strands[before] != alignments.strands[after]):
+                continue
+            # Read forwards, the target runs from the contig's end into its start; read backwards, the other way
+            first, second = (before, after) if alignments.strands[before] != Strand.REVERSE else (after, before)
+            target_gap = int(alignments.q_starts[second] - alignments.q_ends[first])
+            circle_gap = int(circumference - alignments.t_ends[before] + alignments.t_starts[after])
+            if (misfit := abs(target_gap - circle_gap)) <= OVERLAP_SLACK:
+                candidates.append((misfit, int(before), int(after)))
+    pairs: list[tuple[int, int]] = []
+    used: set[int] = set()
+    for _, i, j in sorted(candidates):
+        if i not in used and j not in used:
+            pairs.append((i, j))
+            used.update((i, j))
+    return pairs
 
 
 def same_copy_groups(alignments: 'AlignmentBatch', tolerance: int = 0) -> list[np.ndarray]:
@@ -226,6 +270,11 @@ def same_copy_groups(alignments: 'AlignmentBatch', tolerance: int = 0) -> list[n
     for i in range(n):
         groups.setdefault(root(i), []).append(i)
     return [order[g] for g in groups.values()]
+
+
+def _group_sharing_half(groups: list[list[_AcrossOrigin]], start: int, end: int) -> list[_AcrossOrigin] | None:
+    """The first group with a target across the origin sharing at least half the shorter one's bases with a span."""
+    return next((g for g in groups if any(_shares_half(start, end, t.start, t.end) for t in g)), None)
 
 
 # Classes --------------------------------------------------------------------------------------------------------------
@@ -284,7 +333,8 @@ class LocusBuilder:
         Stitches graph-spanning alignments and processes local alignments
         to produce a sequence of Locus objects. Filtering happens after stitching,
         so a low-identity fragment can still join a stitched path; the path is then
-        kept or dropped on its pooled target identity.
+        kept or dropped on its pooled target identity. On a circular contig, a target's two halves across its origin
+        are joined into one local locus first, and kept or dropped together (docs/adr/0001, #86).
         """
 
         # The real alignments, before stitching adds synthetic records: a hub's branches are measured from them (#65)
@@ -306,6 +356,9 @@ class LocusBuilder:
 
         # Filter and yield LOCAL (unstitched) alignments
         for contig_id, batch in cleaned_alignments.items():
+            if contig_id in self.topology_engine.graph.circular:
+                batch, across = self._build_across_origin(contig_id, batch, locus_ends, min_coverage, min_identity)
+                yield from across
             cov_mask = ((batch.q_ends - batch.q_starts) / batch.q_lengths) >= min_coverage
             id_mask = batch.identities >= min_identity
             intact_batch = batch.filter(cov_mask & id_mask)
@@ -365,6 +418,59 @@ class LocusBuilder:
             loci.append(locus)
 
         return loci
+
+    def _build_across_origin(self, contig: str, alignment_batch: 'AlignmentBatch', locus_ends: LocusEnds,
+                             min_coverage: float, min_identity: float) -> tuple['AlignmentBatch', list['Locus']]:
+        """
+        The loci whose target runs across the origin of the circular `contig`, each one local locus ending past the
+        circumference (docs/adr/0001, #86), and the alignments left for the contig's other loci. A target's two halves
+        are kept or dropped together, on the coverage of both and their pooled identity. Targets across the origin
+        that share at least half their bases, as near-identical targets on one copy do, are one locus, and so is any
+        other kept alignment sharing half its bases with it, read on either side of the origin.
+        """
+        circumference = self.topology_engine.graph.circumference(contig)
+        used = np.zeros(len(alignment_batch), dtype=bool)
+        groups: list[list[_AcrossOrigin]] = []
+        for before_idx, after_idx in halves_across_origin(alignment_batch, circumference):
+            used[[before_idx, after_idx]] = True
+            before, after = alignment_batch.get_record(before_idx), alignment_batch.get_record(after_idx)
+            halves = (before, after) if before.strand != Strand.REVERSE else (after, before)
+            if ((halves[1].q_end - halves[0].q_start) / before.q_length < min_coverage
+                    or pooled_identity(halves) < min_identity):
+                continue
+            target = _AcrossOrigin(halves, before.t_start, circumference + after.t_end)
+            if (group := _group_sharing_half(groups, target.start, target.end)) is None:
+                groups.append([target])
+            else:
+                group.append(target)
+
+        # Any other kept alignment on a copy across the origin, laid on the circle on whichever side of it it is
+        loci: list[tuple[list[_AcrossOrigin], list[GenomicFeature]]] = [(group, []) for group in groups]
+        kept = (alignment_batch.q_ends - alignment_batch.q_starts) / alignment_batch.q_lengths >= min_coverage
+        kept &= alignment_batch.identities >= min_identity
+        for idx in np.flatnonzero(kept & ~used):
+            rec = alignment_batch.get_record(int(idx))
+            for start, end in ((rec.t_start, rec.t_end), (rec.t_start + circumference, rec.t_end + circumference)):
+                if (group := _group_sharing_half(groups, start, end)) is not None:
+                    loci[groups.index(group)][1].append(GenomicFeature(
+                        rec.q_name, self.target_feature_type, [LocationSegment(contig, start, end, Strand(rec.strand))],
+                        identity=rec.identity))
+                    used[idx] = True
+                    break
+
+        built = []
+        for group, others in loci:
+            targets = [GenomicFeature(t.halves[0].q_name, self.target_feature_type,
+                                      [LocationSegment(contig, t.start, t.end, Strand(t.halves[0].strand))],
+                                      identity=pooled_identity(t.halves)) for t in group] + others
+            start = min(t.segments[0].start for t in targets)
+            end = max(t.segments[0].end for t in targets)
+            locus = Locus(id=f"locus_{uuid4().hex[:8]}", contig=contig, start=start, end=end, targets=targets,
+                          passengers=[], upstream_flanks=[], downstream_flanks=[],
+                          fractional_depth=1.0 if self.genome.has_depth else None)
+            self._add_context(locus, locus_ends.across_origin(contig, start, end, Strand(group[0].halves[0].strand)))
+            built.append(locus)
+        return alignment_batch.filter(~used), built
 
     def _stitch(self, fragments: list['AlignmentRecord'], locus_ends: LocusEnds) -> 'Locus':
         """Stitches multiple fragments into a single multi-contig locus."""
