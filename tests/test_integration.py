@@ -985,3 +985,33 @@ def test_assignment_errors_do_not_change(assignment_benchmark):
 def test_assignment_distance_bands_do_not_change(assignment_benchmark):
     run, score = assignment_benchmark
     assert_unchanged(score.band_errors, KNOWN_DISTANCE_BAND_ERRORS[run], "KNOWN_DISTANCE_BAND_ERRORS")
+
+
+# A target across a circular origin (docs/adr/0001, #86) -----------------------------------------------------------
+ROTATION = 235_000  # inside ISEc23 at 233,727-236,259 on '+' on the EC958 chromosome, so the copy straddles the origin
+
+
+@needs_data
+def test_an_is_across_the_origin_of_a_circular_chromosome_is_reported_as_it_is_away_from_it(target_db, tmp_path):
+    # The same chromosome, tagged circular, as given and rotated to start inside ISEc23: the copy across the origin is
+    # one locus with the same sequence and flanks
+    chromosome = GenomeAssembly.from_file(DATA_DIR / "EC958.fasta")
+    [(name, seq)] = list(chromosome)
+    loci, sequences = {}, {}
+    for label, rotated in (("as given", seq), ("rotated", seq[ROTATION:] + seq[:ROTATION])):
+        fasta = tmp_path / f"{label.replace(' ', '_')}.fasta"
+        fasta.write_text(f">{name} circular=true\n{rotated}\n")
+        genome = GenomeAssembly.from_file(fasta)
+        with Pipeline(target_db, flank_budget=3, mode='collapse') as pipeline:
+            found = [locus for locus in pipeline(genome) if locus.targets[0].id.startswith("ISEc23_")
+                     and locus.start <= (233_800 if label == "as given" else len(seq) - ROTATION + 233_800) < locus.end]
+            [locus] = found
+            loci[label] = locus
+            sequences[label] = locus.extract_sequence(genome, pipeline.graph)
+
+    def flanks(locus):
+        return [[(f.spatial.name, f.distance_bp, f.topological_dist) for f in side]
+                for side in (locus.upstream_flanks, locus.downstream_flanks)]
+    assert loci["rotated"].end > len(seq)
+    assert sequences["rotated"] == sequences["as given"]
+    assert flanks(loci["rotated"]) == flanks(loci["as given"])

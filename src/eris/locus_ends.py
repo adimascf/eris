@@ -72,6 +72,26 @@ class LocusEnds:
                           _beyond_contig_end(records, strand, Context.DOWNSTREAM, self._graph))
         return Ends(span, span, (span,))
 
+    def across_origin(self, contig: str, start: int, end: int, strand: Strand) -> Ends:
+        """
+        The ends of a local locus whose target runs across the origin of the circular `contig` (docs/adr/0001, #86),
+        from `start` on the half before the origin to `end` past the circumference, read on `strand`. Each side is
+        measured with the whole target laid on the circle from the half on that side: as given for the half before
+        the origin, one circumference back for the half after it. Its passengers are swept from the two halves, which
+        run on into each other at the origin.
+        """
+        circumference = self._graph.circumference(contig)
+        before = TargetSpan(contig, start, end, strand)
+        after = TargetSpan(contig, start - circumference, end - circumference, strand)
+        forward = strand == Strand.FORWARD  # read forwards, the target leaves the circle's end into its start
+        before_half = TargetSpan(contig, start, circumference, strand, upstream_junction=not forward,
+                                 downstream_junction=forward)
+        after_half = TargetSpan(contig, 0, end - circumference, strand, upstream_junction=forward,
+                                downstream_junction=not forward)
+        if forward:
+            return Ends(before, after, (before_half, after_half))
+        return Ends(after, before, (after_half, before_half))
+
     def stitched(self, fragments: list[AlignmentRecord]) -> Ends:
         """
         The ends of a stitched locus: upstream from its first fragment, downstream from its last, each read on its own

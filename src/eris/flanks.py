@@ -289,15 +289,20 @@ class FlankSearch:
         """
         The flanks on the target's own contig, nearest first, up to the budget: genes crossing the target's end on this
         side, then genes past it. A gene crossing both ends sticks out of both sides, so it is reported once: downstream
-        only if the upstream search, out of budget, left it out of `reported_upstream` (#109).
+        only if the upstream search, out of budget, left it out of `reported_upstream` (#109). On a circular contig, a
+        gene round the circle past the target's other end is not reached: a target across the origin is laid on the
+        circle from the half on this side, and the genes beyond its far end are inside it or flank its other side (#86).
         """
         genes = self.genes.get(side.contig)
         if not genes:
             return []
+        circumference = self.graph.circumference(side.contig)
         found, taken = [], 0
         for gene in genes.reaching_past(side.boundary, side.direction):
             if taken >= self.budget:
                 break
+            if gene.start < side.target.end - circumference or gene.end > side.target.start + circumference:
+                continue
             relation = side.axis.relate(gene.interval, start_site=gene.start_site)
             if relation.context == Context.INSIDE:
                 continue  # a piece of the target, a passenger, skipped without using up the budget (#102)
