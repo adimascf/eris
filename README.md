@@ -1,9 +1,7 @@
 # `eris` 🧬🍏✨
 
-[![PyPI version](https://img.shields.io/pypi/v/eris.svg)](https://pypi.org/project/pyeris/)
-[![Python versions](https://img.shields.io/pypi/pyversions/eris.svg)](https://pypi.org/project/pyeris/)
-[![Documentation](https://img.shields.io/badge/docs-GitHub_Pages-blue.svg)](https://tomdstanton.github.io/eris/)
-[![License](https://img.shields.io/github/license/tomdstanton/eris.svg)](LICENSE)
+[![Tests](https://github.com/adimascf/eris/actions/workflows/ci.yml/badge.svg)](https://github.com/adimascf/eris/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/adimascf/eris.svg)](LICENSE)
 
 ⋆⁺‧₊☽◯☾₊‧⁺⋆ **Graph-aware contextual annotation of targeted genomic features.** ⋆⁺‧₊☽◯☾₊‧⁺⋆
 
@@ -28,12 +26,28 @@ It uses the read depth of each contig in the assembly graph to estimate how many
 
 ## 📦 Installation
 
-`eris` requires **Python 3.11 or later**.
+`eris` requires **Python 3.11 or later**. It is not on PyPI or bioconda yet, so install a tagged release from GitHub:
 
-Install directly from PyPI:
 ```bash
-pip install pyeris
+pip install "git+https://github.com/adimascf/eris@v0.1.0"
 ```
+
+In a conda or Snakemake environment file:
+
+```yaml
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - git+https://github.com/adimascf/eris@v0.1.0
+```
+
+Two dependencies may build from source. `pyfgs` 0.0.3 has wheels for Python 3.12 on x86-64 Linux and Windows and for
+Python 3.14 on Apple Silicon macOS; anywhere else pip builds it, which needs a Rust toolchain. `mappy` has a wheel only
+for Python 3.14 on Apple Silicon macOS; elsewhere pip builds it, which needs a C compiler and the zlib headers
+(`zlib1g-dev` on Debian and Ubuntu). This is why the example above pins Python 3.12.
 
 ### Dependencies
 
@@ -56,7 +70,8 @@ eris -i assembly.gfa -d targets.fasta -o results/sample_A
 ### Basic Arguments
 * `-i`, `--genome`: Path to a genome in fasta or GFA format (can be compressed). GFA is heavily recommended to utilize topological stitching.
 * `-d`, `--targets`: Path to target nucleotide features (fasta or pre-indexed `.mmi`).
-* `-o`, `--outprefix`: Prefix for all generated output files.
+* `-o`, `--outprefix`: Prefix for all generated output files. Without it, eris prints the report to stdout and writes no other files.
+* `-m`, `--mode`: `collapse` (default) reports each repeat once, with its copy number; `variant` reports each copy of a repeat as its own locus, with its fractional depth.
 * `-f`, `--feature-type`: The type of feature to annotate (default: `CDS`).
 * `--flank-genes`: Maximum number of flanking genes to report on each side of a target (default: `3`). It counts genes, not graph steps: genes on the target's own contig are counted first, and the rest of the budget goes to the assembly graph, where contigs that carry no gene do not use it up (so the `topo_hops` column can exceed it). In collapse mode the budget applies along each branch of the assembly graph, so every copy of a collapsed repeat gets its own flanks; in variant mode each copy is already its own locus, and the budget is shared across branches. `--hops` is a deprecated alias that still works but prints a warning.
 * `--max-flank-distance`: Maximum distance in base pairs from a target to a contextual gene (default: `5000`). It applies on the target's own contig and across the assembly graph alike, so a complete genome and a fragmented assembly follow the same rule: `--flank-genes` caps how many flanks are reported, this caps how far away they can be.
@@ -76,9 +91,37 @@ Depending on the arguments provided, eris will output:
 
 All positions are 1-based and closed, as in GFF. Each gene is named by its gene ID, `{contig}_{start}_{end}` (e.g. `HG941718.1_3334643_3335068`), in the report's `gene_id` column, the GFF `ID=` and the FASTA headers, so the files join on it.
 
-## 📚 Documentation
+### Report columns
 
-For detailed guides, API reference, and advanced configuration, visit the [eris Documentation](https://tomdstanton.github.io/eris/).
+The report has one row per gene related to a locus. A locus with no gene in reach still gets one row, with `gene_id` `None`, `context` `NONE` and `dist_bp` `-1`.
+
+| Column | Meaning |
+|---|---|
+| `locus_id` | The locus. All rows for one locus share it. |
+| `target` | The target or targets found at the locus, comma-separated. |
+| `target_identity` | Each target's identity (matching bases over aligned bases, gaps counted), in the same order as `target`. |
+| `contig_path` | The contigs the target runs through, in the target's direction, each with the strand it is read on (e.g. `ctgA+,ctgB-`). A local locus has one contig. |
+| `gene_id` | The related gene, as `{contig}_{start}_{end}`. |
+| `context` | Where the gene sits relative to the target, read in the target's direction: `INSIDE`, `UPSTREAM`, `DOWNSTREAM`, or, for a gene that crosses a target end, `OVERLAPPING_START`, `OVERLAPPING_END` or `OVERLAPPING` (both ends). |
+| `dist_bp` | Gap in bp between the gene and the target. A gene that overlaps the target is 0. |
+| `topo_hops` | Assembly graph steps from the target's contig to the gene's contig; 0 on the same contig. |
+| `orientation` | The gene's strand relative to the target: `same strand`, `opposite strand`, or `-` when either has no strand. |
+| `effect` | `DISRUPTED` when the target breaks the gene, otherwise `NONE`. |
+
+The last columns depend on `--mode`. In `variant` mode there is one:
+
+| Column | Meaning |
+|---|---|
+| `fractional_depth` | Read depth of the locus's path relative to the contig it starts from, to flag sub-clonal copies. `NA` without read depth. |
+
+In `collapse` mode (the default) there are four:
+
+| Column | Meaning |
+|---|---|
+| `copy_number` | Copies of the target per replicon, from the read depth of the contigs next to the repeat. A locus in unique sequence is 1. `NA` for a repeat when the assembly has no read depth. |
+| `copy_number_edges` | Copies counted from the graph links into and out of the repeat instead of depth, given even without read depth; 0 when `copy_fallback` is `true`. |
+| `copy_tiers` | How the copies split by depth tier, as `copies@depth` (e.g. `2@45.1x,1@90.3x`). |
+| `copy_fallback` | `true` when the repeat had no neighbouring contigs to measure against, so its depth was compared with the genome's baseline depth instead. |
 
 ## 💻 Development
 
@@ -87,10 +130,12 @@ For detailed guides, API reference, and advanced configuration, visit the [eris 
 To set up a local development environment ([uv](https://docs.astral.sh/uv/getting-started/installation/) needs to be installed):
 ```bash
 # Clone the repository
-git clone [https://github.com/tomdstanton/eris.git](https://github.com/tomdstanton/eris.git)
+git clone https://github.com/adimascf/eris.git
 cd eris
 make dev
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made.
 
 ### Running Tests & Linting
 
@@ -98,23 +143,31 @@ make dev
 
 ```bash
 # Run tests
-pytest
+uv run python -m pytest
 
 # Run static type checking
-mypy
+uv run mypy
 
-# Run linting and formatting
-ruff check
-ruff format
+# Run linting (pyproject.toml sets fix = true, so --no-fix only reports)
+uvx ruff check --no-fix
 ```
 
 ## 📝 License
 
-This project is licensed under the terms of the LICENSE file included in the repository.
+eris is released under the GNU General Public License v3.0. See [LICENSE](LICENSE).
 
 ## 🤝 Authors
 
 * **Tom Stanton** - [tomdstanton@gmail.com](mailto:tomdstanton@gmail.com)
+* **Achmad Dimas Cahyaning Furqon** - [d.furqon@uq.edu.au](mailto:d.furqon@uq.edu.au)
+
+Tom Stanton wrote eris and its first releases at [tomdstanton/eris](https://github.com/tomdstanton/eris). Development
+continues here, at [adimascf/eris](https://github.com/adimascf/eris); please open issues and pull requests here.
+
+## 📖 Citing eris
+
+If you use eris, please cite it using the metadata in [CITATION.cff](CITATION.cff). GitHub's "Cite this repository"
+button gives the same in APA and BibTeX.
 
 ---
 

@@ -1,10 +1,9 @@
 name: Publish to PyPI
 
+# Manual runs only until the PyPI name and ownership are settled.
+# Pushing a v* tag does not publish.
 on:
-  push:
-    tags:
-      # This triggers the workflow ONLY when you push a tag that starts with 'v' (e.g., v0.1.0)
-      - 'v*'
+  workflow_dispatch:
 
 # Required for Trusted Publishing to PyPI
 permissions:

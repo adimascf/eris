@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use eris, please cite it using these metadata."
+title: "eris: graph-aware contextual annotation of targeted genomic features"
+type: software
+authors:
+  - family-names: Stanton
+    given-names: Tom
+    email: tomdstanton@gmail.com
+  - family-names: Furqon
+    given-names: Achmad Dimas Cahyaning
+    email: d.furqon@uq.edu.au
+version: 0.1.0
+license: GPL-3.0-only
+repository-code: "https://github.com/adimascf/eris"
+url: "https://github.com/adimascf/eris"
+abstract: >-
+  eris finds targeted features, such as insertion sequences, in a genome
+  assembly, including targets split across contigs of an assembly graph (GFA).
+  For each target it reports the genes inside it and the genes on either side,
+  says whether the target disrupts them, and estimates the target's copy number
+  from the graph's read depth.
+keywords:
+  - bioinformatics
+  - genome annotation
+  - assembly graph
+  - insertion sequences
+  - bacteria
