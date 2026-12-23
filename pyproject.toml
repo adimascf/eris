@@ -1,6 +1,9 @@
 [project]
 name = "pyeris"  # "eris" is taken on pypi
-authors = [{name = "Tom Stanton", email = "tomdstanton@gmail.com"}]
+authors = [
+    {name = "Tom Stanton", email = "tomdstanton@gmail.com"},
+    {name = "Achmad Dimas Cahyaning Furqon", email = "d.furqon@uq.edu.au"},
+]
 description = "Graph-aware contextual annotation of targeted genomic features"
 dependencies = ["numpy>=2.4", "numba>=0.65", "mappy>=2.3", "pyfgs>=0.0.1", "biopython>=1.87"]
 requires-python = ">=3.11"
@@ -9,7 +12,7 @@ dynamic = ["version"]
 readme = {file = "README.md", content-type = "text/markdown"}
 keywords = ["bioinformatics", "annotation", "graph", "pangenome", "bacteria"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
@@ -32,9 +35,9 @@ docs = ["zensical>=0.0.33", "mkdocstrings[python]"]
 dev = [{ include-group = "test" }, { include-group = "docs" }]
 
 [project.urls]
-Homepage = "https://tomdstanton.github.io/eris/"
-Repository = "https://github.com/tomdstanton/eris"
-Documentation = "https://tomdstanton.github.io/eris/"
+Homepage = "https://github.com/adimascf/eris"
+Repository = "https://github.com/adimascf/eris"
+Issues = "https://github.com/adimascf/eris/issues"
 
 [project.scripts]
 eris = "eris.cli:main"
