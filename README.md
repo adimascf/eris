@@ -32,7 +32,8 @@ It uses the read depth of each contig in the assembly graph to estimate how many
 pip install "git+https://github.com/adimascf/eris@v0.1.0"
 ```
 
-In a conda or Snakemake environment file:
+In a conda or Snakemake environment file, pick the Python version that has a prebuilt `pyfgs` for your platform, so
+pip doesn't need Rust to compile it. On x86-64 Linux:
 
 ```yaml
 channels:
@@ -44,17 +45,34 @@ dependencies:
       - git+https://github.com/adimascf/eris@v0.1.0
 ```
 
-Two dependencies may build from source. `pyfgs` 0.0.3 has wheels for Python 3.12 on x86-64 Linux and Windows and for
-Python 3.14 on Apple Silicon macOS; anywhere else pip builds it, which needs a Rust toolchain. pip builds `mappy` from
-source, which needs a C compiler and the zlib headers (`zlib1g-dev` on Debian and Ubuntu). Its only wheel, for Python
-3.14 on Apple Silicon macOS (`mappy` 2.31), looks for zlib at `/opt/local/lib/libz.1.dylib`, which only MacPorts
-installs; without MacPorts, `eris` fails on start with `Library not loaded`. In that case, rebuild `mappy` from source:
+On an Apple Silicon Mac:
+
+```yaml
+channels:
+  - conda-forge
+dependencies:
+  - python=3.14
+  - pip
+  - c-compiler
+  - zlib
+  - pip:
+      - --no-binary=mappy
+      - git+https://github.com/adimascf/eris@v0.1.0
+```
+
+`pyfgs` 0.0.3 has wheels for Python 3.12 on x86-64 Linux and Windows and for Python 3.14 on Apple Silicon macOS;
+anywhere else, such as an Intel Mac, pip builds it from source and needs a Rust toolchain (add `rust` to the
+environment's dependencies).
+
+pip builds `mappy` from source, which needs a C compiler and the zlib headers. On Linux, install them with the system
+(`zlib1g-dev` on Debian and Ubuntu). The Mac file above takes both from conda-forge. It also skips `mappy`'s only wheel,
+for Python 3.14 on Apple Silicon macOS (`mappy` 2.31): that wheel looks for zlib at `/opt/local/lib/libz.1.dylib`,
+which only MacPorts installs, and without MacPorts `eris` fails on start with `Library not loaded`. If you installed
+with plain pip and hit that error, rebuild `mappy` from source:
 
 ```bash
 pip install --force-reinstall --no-binary mappy mappy
 ```
-
-The example above pins Python 3.12 for the `pyfgs` wheel.
 
 ### Dependencies
 
