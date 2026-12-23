@@ -45,9 +45,16 @@ dependencies:
 ```
 
 Two dependencies may build from source. `pyfgs` 0.0.3 has wheels for Python 3.12 on x86-64 Linux and Windows and for
-Python 3.14 on Apple Silicon macOS; anywhere else pip builds it, which needs a Rust toolchain. `mappy` has a wheel only
-for Python 3.14 on Apple Silicon macOS; elsewhere pip builds it, which needs a C compiler and the zlib headers
-(`zlib1g-dev` on Debian and Ubuntu). This is why the example above pins Python 3.12.
+Python 3.14 on Apple Silicon macOS; anywhere else pip builds it, which needs a Rust toolchain. pip builds `mappy` from
+source, which needs a C compiler and the zlib headers (`zlib1g-dev` on Debian and Ubuntu). Its only wheel, for Python
+3.14 on Apple Silicon macOS (`mappy` 2.31), looks for zlib at `/opt/local/lib/libz.1.dylib`, which only MacPorts
+installs; without MacPorts, `eris` fails on start with `Library not loaded`. In that case, rebuild `mappy` from source:
+
+```bash
+pip install --force-reinstall --no-binary mappy mappy
+```
+
+The example above pins Python 3.12 for the `pyfgs` wheel.
 
 ### Dependencies
 
